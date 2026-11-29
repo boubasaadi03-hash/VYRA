@@ -30,6 +30,7 @@ import {
   AudioSession,
 } from '@livekit/react-native';
 import { Track } from 'livekit-client';
+import { requireOptionalNativeModule } from 'expo';
 
 registerGlobals();
 import { LinearGradient } from 'expo-linear-gradient';
@@ -587,6 +588,41 @@ function StageView({ mirror }) {
   );
 }
 
+const VyraFilters = requireOptionalNativeModule('VyraFilters');
+
+function GlassesButton() {
+  const tracks = useTracks([Track.Source.Camera]);
+  const ref = tracks.find((tr) => isTrackReference(tr) && tr.participant.isLocal);
+  const media = ref?.publication?.track?.mediaStreamTrack;
+  const [on, setOn] = useState(false);
+
+  useEffect(() => {
+    if (!VyraFilters || !media) return;
+    try {
+      VyraFilters.register();
+      media._setVideoEffects(['vyraGlasses']);
+    } catch (e) {
+      console.warn('filter', e);
+    }
+  }, [media]);
+
+  useEffect(() => {
+    VyraFilters?.setEnabled(on);
+    return () => VyraFilters?.setEnabled(false);
+  }, [on]);
+
+  if (!VyraFilters || !media) return null;
+  return (
+    <TouchableOpacity
+      onPress={() => setOn(!on)}
+      style={{ position: 'absolute', left: 12, top: '40%', padding: 12, borderRadius: 30,
+        backgroundColor: on ? '#A855F7' : 'rgba(0,0,0,0.5)' }}
+    >
+      <Text style={{ fontSize: 24 }}>👓</Text>
+    </TouchableOpacity>
+  );
+}
+
 function LiveStage({ serverUrl, token, publish }) {
   useEffect(() => {
     (async () => {
@@ -615,6 +651,7 @@ function LiveStage({ serverUrl, token, publish }) {
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
       <StageView mirror={publish} />
+      {publish ? <GlassesButton /> : null}
     </LiveKitRoom>
   );
 }
