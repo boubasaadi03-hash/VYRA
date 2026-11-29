@@ -148,6 +148,16 @@ const STRINGS = {
     usernameTaken: 'This username is already taken.',
     confirmEmail: 'Check your email to confirm your account, then log in.',
     errGeneric: 'Something went wrong. Try again.',
+    roomNamePh: 'Room name',
+    roomCodePh: 'Private code (6+ characters)',
+    joinCodePh: 'Enter a room code',
+    joinBtn: 'Join',
+    noRooms: 'No rooms yet. Create the first one!',
+    codeShort: 'The code must be at least 6 characters.',
+    wrongCode: 'Wrong code.',
+    micLabel: 'Mic',
+    camLabel: 'Camera',
+    roomMsgPh: 'Message the room...',
     goLive: 'Go live',
     liveTitlePlaceholder: 'Live title (optional)',
     liveNow: 'Live now',
@@ -281,6 +291,16 @@ const STRINGS = {
     usernameTaken: 'اسم المستخدم مستخدم من قبل.',
     confirmEmail: 'افتح بريدك لتأكيد الحساب ثم سجّل الدخول.',
     errGeneric: 'حدث خطأ. حاول مرة أخرى.',
+    roomNamePh: 'اسم الغرفة',
+    roomCodePh: 'رمز الدخول (6 أحرف فأكثر)',
+    joinCodePh: 'أدخل رمز غرفة',
+    joinBtn: 'انضمام',
+    noRooms: 'لا توجد غرف بعد. أنشئ أول غرفة!',
+    codeShort: 'الرمز 6 أحرف على الأقل.',
+    wrongCode: 'الرمز غير صحيح.',
+    micLabel: 'الميكروفون',
+    camLabel: 'الكاميرا',
+    roomMsgPh: 'اكتب في الغرفة...',
     goLive: 'ابدأ بثاً مباشراً',
     liveTitlePlaceholder: 'عنوان البث (اختياري)',
     liveNow: 'مباشر الآن',
@@ -414,6 +434,16 @@ const STRINGS = {
     usernameTaken: "Ce nom d'utilisateur est déjà pris.",
     confirmEmail: 'Vérifie ton e-mail pour confirmer ton compte, puis connecte-toi.',
     errGeneric: "Une erreur s'est produite. Réessaie.",
+    roomNamePh: 'Nom du salon',
+    roomCodePh: 'Code privé (6+ caractères)',
+    joinCodePh: 'Entrer un code de salon',
+    joinBtn: 'Rejoindre',
+    noRooms: 'Aucun salon. Crée le premier !',
+    codeShort: 'Le code doit faire au moins 6 caractères.',
+    wrongCode: 'Code incorrect.',
+    micLabel: 'Micro',
+    camLabel: 'Caméra',
+    roomMsgPh: 'Écris dans le salon...',
     goLive: 'Passer en direct',
     liveTitlePlaceholder: 'Titre du direct (facultatif)',
     liveNow: 'En direct maintenant',
@@ -516,6 +546,13 @@ const REASONS = [
   ['other', 'reasonOther'],
 ];
 
+const ROOM_KINDS = {
+  roomGeneral: 'general',
+  roomVoice: 'voice',
+  roomVideo: 'video',
+  roomPrivate: 'private',
+};
+
 const NAV = [
   ['Home', '🏠', 'navHome'],
   ['Follow', '🧭', 'navDiscover'],
@@ -578,6 +615,77 @@ function LiveStage({ serverUrl, token, publish }) {
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
       <StageView mirror={publish} />
+    </LiveKitRoom>
+  );
+}
+
+function RoomView({ kind }) {
+  const cams = useTracks([Track.Source.Camera]).filter((tr) => isTrackReference(tr));
+  const mics = useTracks([Track.Source.Microphone]);
+
+  if (kind === 'video') {
+    return (
+      <View style={styles.roomGridWrap}>
+        {cams.length === 0 ? (
+          <ActivityIndicator color="#A855F7" size="large" />
+        ) : (
+          cams.map((tr) => (
+            <View key={tr.participant.identity + tr.source} style={styles.camTile}>
+              <VideoTrack
+                trackRef={tr}
+                style={StyleSheet.absoluteFill}
+                objectFit="cover"
+              />
+              <Text style={styles.camName}>{tr.participant.name || '...'}</Text>
+            </View>
+          ))
+        )}
+      </View>
+    );
+  }
+
+  const names = Array.from(
+    new Set(mics.map((tr) => tr.participant.name || tr.participant.identity))
+  );
+  return (
+    <View style={styles.voiceWrap}>
+      {names.map((n) => (
+        <View key={n} style={styles.voiceChip}>
+          <Text style={styles.voiceChipText}>🎙️ {n}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function RoomStage({ serverUrl, token, kind, mic, cam }) {
+  useEffect(() => {
+    (async () => {
+      try {
+        await AudioSession.startAudioSession();
+      } catch (e) {
+        // audio session not started
+      }
+    })();
+    return () => {
+      try {
+        AudioSession.stopAudioSession();
+      } catch (e) {
+        // ignore
+      }
+    };
+  }, []);
+
+  return (
+    <LiveKitRoom
+      serverUrl={serverUrl}
+      token={token}
+      connect={true}
+      audio={mic}
+      video={kind === 'video' ? cam : false}
+      options={{ adaptiveStream: { pixelDensity: 'screen' } }}
+    >
+      <RoomView kind={kind} />
     </LiveKitRoom>
   );
 }
@@ -836,6 +944,19 @@ function AppContent() {
   const [liveError, setLiveError] = useState('');
   const [liveMsgs, setLiveMsgs] = useState([]);
   const [liveText, setLiveText] = useState('');
+  const [rooms, setRooms] = useState([]);
+  const [roomsKind, setRoomsKind] = useState('general');
+  const [roomOpen, setRoomOpen] = useState(null);
+  const [roomMsgs, setRoomMsgs] = useState([]);
+  const [roomText, setRoomText] = useState('');
+  const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomCode, setNewRoomCode] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [roomBusy, setRoomBusy] = useState(false);
+  const [roomError, setRoomError] = useState('');
+  const [roomMic, setRoomMic] = useState(true);
+  const [roomCam, setRoomCam] = useState(true);
+  const roomScrollRef = useRef(null);
   const [pageHeight, setPageHeight] = useState(height - 85);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [remote, setRemote] = useState([]);
@@ -1173,6 +1294,166 @@ function AppContent() {
     const timer = setInterval(() => loadMessages(chatWith.id), 3000);
     return () => clearInterval(timer);
   }, [chatWith]);
+
+  const loadRooms = useCallback(async () => {
+    try {
+      const res = await api('rooms?select=*&order=created_at.desc&limit=200');
+      const rows = await res.json();
+      if (Array.isArray(rows)) setRooms(rows);
+    } catch (e) {
+      // offline
+    }
+  }, []);
+
+  const enterRoom = async (room) => {
+    setRoomError('');
+    setRoomMsgs([]);
+    setRoomText('');
+    setRoomMic(true);
+    setRoomCam(true);
+    if (room.kind === 'voice' || room.kind === 'video') {
+      try {
+        if (Platform.OS === 'android') {
+          const wanted = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+          if (room.kind === 'video') wanted.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+          const r = await PermissionsAndroid.requestMultiple(wanted);
+          if (wanted.some((w) => r[w] !== 'granted')) throw new Error(t('livePerm'));
+        }
+        const lkToken = await getLiveToken('room-' + room.id, true);
+        setRoomOpen({ room: room, token: lkToken });
+      } catch (e) {
+        setRoomError(String((e && e.message) || e).slice(0, 200));
+      }
+    } else {
+      setRoomOpen({ room: room, token: null });
+    }
+  };
+
+  const createRoomNow = async () => {
+    const name = newRoomName.trim();
+    const code = newRoomCode.trim();
+    if (name.length < 2 || !myId || roomBusy) return;
+    if (roomsKind === 'private' && code.length < 6) {
+      setRoomError(t('codeShort'));
+      return;
+    }
+    const token = await ensureToken();
+    if (!token) return;
+    setRoomBusy(true);
+    setRoomError('');
+    try {
+      const res = await api('rooms', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          kind: roomsKind,
+          name: name,
+          code: roomsKind === 'private' ? code : null,
+          owner_id: myId,
+        }),
+      });
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows[0]) {
+        setNewRoomName('');
+        setNewRoomCode('');
+        setRooms((p) => [rows[0], ...p]);
+        await enterRoom(rows[0]);
+      } else {
+        setRoomError(
+          String((rows && (rows.message || rows.error)) || t('errGeneric')).slice(0, 160)
+        );
+      }
+    } catch (e) {
+      setRoomError(t('errGeneric'));
+    }
+    setRoomBusy(false);
+  };
+
+  const joinByCode = async () => {
+    const code = joinCode.trim();
+    if (!code || roomBusy) return;
+    const token = await ensureToken();
+    if (!token) return;
+    setRoomBusy(true);
+    setRoomError('');
+    try {
+      const res = await api('rpc/join_private_room', {
+        method: 'POST',
+        body: JSON.stringify({ p_code: code }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || typeof data !== 'number') {
+        setRoomError(t('wrongCode'));
+      } else {
+        setJoinCode('');
+        const rr = await api('rooms?select=*&id=eq.' + data);
+        const rows = await rr.json();
+        if (Array.isArray(rows) && rows[0]) {
+          setRooms((p) => [rows[0], ...p.filter((x) => x.id !== rows[0].id)]);
+          await enterRoom(rows[0]);
+        }
+      }
+    } catch (e) {
+      setRoomError(t('errGeneric'));
+    }
+    setRoomBusy(false);
+  };
+
+  const leaveRoom = () => {
+    setRoomOpen(null);
+    setRoomMsgs([]);
+  };
+
+  const loadRoomMsgs = async () => {
+    if (!roomOpen) return;
+    try {
+      const res = await api(
+        'room_messages?select=*&room_id=eq.' + roomOpen.room.id +
+          '&order=created_at.desc&limit=60'
+      );
+      const rows = await res.json();
+      if (Array.isArray(rows)) setRoomMsgs(rows.reverse());
+    } catch (e) {
+      // offline
+    }
+  };
+
+  const sendRoomMsg = async () => {
+    const text = roomText.trim();
+    if (!text || !roomOpen || !myId) return;
+    const token = await ensureToken();
+    if (!token) return;
+    setRoomText('');
+    try {
+      await api('room_messages', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          room_id: roomOpen.room.id,
+          user_id: myId,
+          username: myName,
+          content: text,
+        }),
+      });
+      loadRoomMsgs();
+    } catch (e) {
+      // not sent
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'Hub' || !myId) return;
+    loadRooms();
+    const timer = setInterval(loadRooms, 10000);
+    return () => clearInterval(timer);
+  }, [activeTab, myId, loadRooms]);
+
+  useEffect(() => {
+    if (!roomOpen) return;
+    loadRoomMsgs();
+    const timer = setInterval(loadRoomMsgs, 2500);
+    return () => clearInterval(timer);
+  }, [roomOpen]);
 
   const soon = () => Alert.alert(t('soon'), t('soonText'));
 
@@ -2044,30 +2325,114 @@ function AppContent() {
                   <Text style={styles.screenTitle}>{t('roomsTitle')}</Text>
                 </TouchableOpacity>
                 <Text style={styles.screenSub}>{t('roomsSub')}</Text>
-                {ROOMS.map(([key, icon, colors]) => (
-                  <TouchableOpacity key={key} onPress={soon} style={{ marginTop: 14 }}>
-                    <LinearGradient
-                      colors={colors}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 1 }}
-                      style={styles.roomBig}
-                    >
-                      <Text style={styles.roomBigIcon}>{icon}</Text>
-                      <Text style={styles.roomBigName}>{t(key)}</Text>
-                      <View style={styles.soonTag}>
-                        <Text style={styles.soonText}>{t('soon')}</Text>
-                      </View>
-                    </LinearGradient>
-                  </TouchableOpacity>
-                ))}
-                <TouchableOpacity onPress={soon} style={{ marginTop: 16 }}>
+
+                <View style={[styles.roomGrid, { marginTop: 14 }]}>
+                  {ROOMS.map(([key, icon, colors]) => {
+                    const kind = ROOM_KINDS[key];
+                    return (
+                      <TouchableOpacity
+                        key={key}
+                        style={styles.roomTileWrap}
+                        onPress={() => {
+                          setRoomsKind(kind);
+                          setRoomError('');
+                        }}
+                      >
+                        <LinearGradient
+                          colors={colors}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 1 }}
+                          style={[styles.roomTile, roomsKind === kind && styles.roomTileOn]}
+                        >
+                          <Text style={styles.roomIcon}>{icon}</Text>
+                          <Text style={styles.roomName}>{t(key)}</Text>
+                          <View style={styles.soonTag}>
+                            <Text style={styles.soonText}>
+                              {rooms.filter((r) => r.kind === kind).length}
+                            </Text>
+                          </View>
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {roomError ? <Text style={styles.authError}>{roomError}</Text> : null}
+
+                {roomsKind === 'private' ? (
+                  <View style={styles.joinRow}>
+                    <TextInput
+                      style={[styles.commentInput, { flex: 1 }]}
+                      placeholder={t('joinCodePh')}
+                      placeholderTextColor="#777777"
+                      value={joinCode}
+                      onChangeText={setJoinCode}
+                      autoCapitalize="none"
+                      maxLength={20}
+                    />
+                    <TouchableOpacity style={styles.sendBtn} onPress={joinByCode}>
+                      <Text style={styles.sendBtnText}>{t('joinBtn')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                {rooms.filter((r) => r.kind === roomsKind).length === 0 ? (
+                  <Text style={{ color: '#777777', marginTop: 16 }}>{t('noRooms')}</Text>
+                ) : (
+                  rooms
+                    .filter((r) => r.kind === roomsKind)
+                    .map((r) => (
+                      <TouchableOpacity
+                        key={r.id}
+                        style={styles.creatorRow}
+                        onPress={() => enterRoom(r)}
+                      >
+                        <Text style={{ fontSize: 24 }}>
+                          {{ general: '🌐', voice: '🎙️', video: '🎥', private: '👑' }[r.kind]}
+                        </Text>
+                        <Text style={[styles.creatorName, { flex: 1 }]} numberOfLines={1}>
+                          {r.name}
+                        </Text>
+                        <Text style={styles.chevText}>›</Text>
+                      </TouchableOpacity>
+                    ))
+                )}
+
+                <TextInput
+                  style={styles.input}
+                  placeholder={t('roomNamePh')}
+                  placeholderTextColor="#777777"
+                  value={newRoomName}
+                  onChangeText={setNewRoomName}
+                  maxLength={40}
+                />
+                {roomsKind === 'private' ? (
+                  <TextInput
+                    style={styles.input}
+                    placeholder={t('roomCodePh')}
+                    placeholderTextColor="#777777"
+                    value={newRoomCode}
+                    onChangeText={setNewRoomCode}
+                    autoCapitalize="none"
+                    maxLength={20}
+                  />
+                ) : null}
+                <TouchableOpacity
+                  onPress={createRoomNow}
+                  disabled={roomBusy}
+                  style={{ marginTop: 14, opacity: roomBusy ? 0.6 : 1 }}
+                >
                   <LinearGradient
                     colors={['#7C3AED', '#C026D3']}
                     start={{ x: 0, y: 0 }}
                     end={{ x: 1, y: 0 }}
                     style={styles.createRoom}
                   >
-                    <Text style={styles.createRoomText}>＋ {t('createRoom')}</Text>
+                    {roomBusy ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.createRoomText}>＋ {t('createRoom')}</Text>
+                    )}
                   </LinearGradient>
                 </TouchableOpacity>
               </View>
@@ -2128,7 +2493,15 @@ function AppContent() {
 
                   <View style={styles.roomGrid}>
                     {ROOMS.map(([key, icon, colors]) => (
-                      <TouchableOpacity key={key} style={styles.roomTileWrap} onPress={soon}>
+                      <TouchableOpacity
+                        key={key}
+                        style={styles.roomTileWrap}
+                        onPress={() => {
+                          setRoomsKind(ROOM_KINDS[key]);
+                          setRoomError('');
+                          setHubView('rooms');
+                        }}
+                      >
                         <LinearGradient
                           colors={colors}
                           start={{ x: 0, y: 0 }}
@@ -2138,14 +2511,16 @@ function AppContent() {
                           <Text style={styles.roomIcon}>{icon}</Text>
                           <Text style={styles.roomName}>{t(key)}</Text>
                           <View style={styles.soonTag}>
-                            <Text style={styles.soonText}>{t('soon')}</Text>
+                            <Text style={styles.soonText}>
+                              {rooms.filter((r) => r.kind === ROOM_KINDS[key]).length}
+                            </Text>
                           </View>
                         </LinearGradient>
                       </TouchableOpacity>
                     ))}
                   </View>
 
-                  <TouchableOpacity onPress={soon}>
+                  <TouchableOpacity onPress={() => setHubView('rooms')}>
                     <LinearGradient
                       colors={['#7C3AED', '#C026D3']}
                       start={{ x: 0, y: 0 }}
@@ -2548,6 +2923,113 @@ function AppContent() {
                 <Text style={styles.sendBtnText}>{t('send')}</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <Modal
+        visible={roomOpen !== null}
+        animationType="slide"
+        onRequestClose={leaveRoom}
+      >
+        <KeyboardAvoidingView
+          style={[styles.container, { paddingTop: insets.top }]}
+          behavior="padding"
+        >
+          <View style={styles.chatHeader}>
+            <TouchableOpacity onPress={leaveRoom}>
+              <Text style={styles.chatBack}>‹</Text>
+            </TouchableOpacity>
+            <Text style={styles.chatTitle} numberOfLines={1}>
+              {roomOpen ? roomOpen.room.name : ''}
+            </Text>
+            <View style={{ width: 44 }} />
+          </View>
+
+          {roomOpen && roomOpen.token ? (
+            <View
+              style={{
+                height: roomOpen.room.kind === 'video' ? 300 : 110,
+                backgroundColor: '#000000',
+              }}
+            >
+              <RoomStage
+                serverUrl={LIVEKIT_URL}
+                token={roomOpen.token}
+                kind={roomOpen.room.kind}
+                mic={roomMic}
+                cam={roomCam}
+              />
+            </View>
+          ) : null}
+
+          {roomOpen && roomOpen.token ? (
+            <View style={styles.roomControls}>
+              <TouchableOpacity
+                style={[styles.ctrlBtn, !roomMic && styles.ctrlBtnOff]}
+                onPress={() => setRoomMic(!roomMic)}
+              >
+                <Text style={styles.ctrlText}>
+                  {roomMic ? '🎙️' : '🔇'} {t('micLabel')}
+                </Text>
+              </TouchableOpacity>
+              {roomOpen.room.kind === 'video' ? (
+                <TouchableOpacity
+                  style={[styles.ctrlBtn, !roomCam && styles.ctrlBtnOff]}
+                  onPress={() => setRoomCam(!roomCam)}
+                >
+                  <Text style={styles.ctrlText}>
+                    {roomCam ? '🎥' : '🚫'} {t('camLabel')}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+
+          <ScrollView
+            ref={roomScrollRef}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 14 }}
+            keyboardShouldPersistTaps="handled"
+            onContentSizeChange={() =>
+              roomScrollRef.current && roomScrollRef.current.scrollToEnd({ animated: true })
+            }
+          >
+            {roomMsgs
+              .filter((m) => !blocked[m.user_id])
+              .map((m) => {
+                const mine = m.user_id === myId;
+                return (
+                  <View
+                    key={m.id}
+                    style={[styles.bubble, mine ? styles.bubbleMe : styles.bubbleThem]}
+                  >
+                    {!mine ? (
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.commentUser}>@{m.username}</Text>
+                        <TouchableOpacity onPress={() => openReport('user', m.user_id)}>
+                          <Text style={styles.flag}>⚑</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                    <Text style={styles.bubbleText}>{m.content}</Text>
+                  </View>
+                );
+              })}
+          </ScrollView>
+
+          <View style={[styles.chatInputRow, { paddingBottom: insets.bottom + 10 }]}>
+            <TextInput
+              style={styles.commentInput}
+              placeholder={t('roomMsgPh')}
+              placeholderTextColor="#777777"
+              value={roomText}
+              onChangeText={setRoomText}
+              maxLength={300}
+            />
+            <TouchableOpacity style={styles.sendBtn} onPress={sendRoomMsg}>
+              <Text style={styles.sendBtnText}>{t('send')}</Text>
+            </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -3997,6 +4479,89 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     marginTop: 4,
     overflow: 'hidden',
+  },
+
+  roomTileOn: {
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+
+  joinRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+  },
+
+  roomControls: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+
+  ctrlBtn: {
+    backgroundColor: '#242424',
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+
+  ctrlBtnOff: {
+    backgroundColor: '#5B1530',
+  },
+
+  ctrlText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 14,
+  },
+
+  roomGridWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  camTile: {
+    width: '50%',
+    height: 150,
+    overflow: 'hidden',
+    backgroundColor: '#111111',
+  },
+
+  camName: {
+    position: 'absolute',
+    left: 6,
+    bottom: 6,
+    color: '#FFFFFF',
+    fontSize: 12,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    paddingHorizontal: 6,
+    borderRadius: 6,
+    overflow: 'hidden',
+  },
+
+  voiceWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    padding: 10,
+    gap: 8,
+  },
+
+  voiceChip: {
+    backgroundColor: '#1E1B4B',
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+
+  voiceChipText: {
+    color: '#FFFFFF',
+    fontSize: 13,
   },
 
   primaryBtn: {
