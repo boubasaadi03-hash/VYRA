@@ -17,27 +17,30 @@ object Beauty {
       val u = read(src.dataU, src.strideU, cw, ch)
       val v = read(src.dataV, src.strideV, cw, ch)
       val result = y.copyOf()
-      val steps = intArrayOf(-4, 0, 4)
+      val steps = intArrayOf(-2, 0, 2)
 
-      for (row in 4 until h - 4) {
-        for (x in 4 until w - 4) {
-          val c = row / 2 * cw + x / 2
-          // smooth skin-colored pixels only
-          if ((u[c].toInt() and 255) !in 77..127 || (v[c].toInt() and 255) !in 133..173) continue
+      for (row in 0 until h) {
+        for (x in 0 until w) {
           val center = y[row * w + x].toInt() and 255
-          var sum = 0
-          var n = 0
-          for (dy in steps) {
-            for (dx in steps) {
-              val s = y[(row + dy) * w + x + dx].toInt() and 255
-              if (abs(s - center) < 24) {
-                sum += s
-                n++
+          var value = center
+          val c = row / 2 * cw + x / 2
+          val skin = (u[c].toInt() and 255) in 77..127 && (v[c].toInt() and 255) in 135..170
+          if (skin && row in 2 until h - 2 && x in 2 until w - 2) {
+            var sum = 0
+            var n = 0
+            for (dy in steps) {
+              for (dx in steps) {
+                val s = y[(row + dy) * w + x + dx].toInt() and 255
+                if (abs(s - center) < 14) {
+                  sum += s
+                  n++
+                }
               }
             }
+            value = (center + sum / n) / 2
           }
-          val soft = (center + 3 * (sum / n)) / 4
-          result[row * w + x] = (soft + (235 - soft).coerceAtLeast(0) / 12).toByte()
+          // same gentle light lift everywhere, so no visible edges
+          result[row * w + x] = (value + value * (255 - value) / 1600).toByte()
         }
       }
 
