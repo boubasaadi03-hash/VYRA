@@ -7,6 +7,8 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class VyraFiltersModule : Module() {
+  @Volatile private var beauty = false
+
   override fun definition() = ModuleDefinition {
     Name("VyraFilters")
 
@@ -15,7 +17,7 @@ class VyraFiltersModule : Module() {
         override fun build(): VideoFrameProcessor {
           val filters = Glasses.create()
           return VideoFrameProcessor { frame, helper ->
-            val smooth = if (Glasses.enabled) Beauty.apply(frame) else null
+            val smooth = if (beauty) Beauty.apply(frame) else null
             val result = filters.process(smooth ?: frame, helper)
             smooth?.release()
             result
@@ -26,6 +28,10 @@ class VyraFiltersModule : Module() {
 
     Function("setEnabled") { on: Boolean ->
       Glasses.enabled = on
+    }
+
+    Function("setBeauty") { on: Boolean ->
+      beauty = on
     }
   }
 }
