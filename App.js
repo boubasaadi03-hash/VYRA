@@ -776,7 +776,8 @@ function RoomStage({ serverUrl, token, kind, mic, cam }) {
 }
 
 function VideoPlayer({ url, active }) {
-  const player = useVideoPlayer(url, (p) => {
+  // cache on the phone so loops and replays are not downloaded again
+  const player = useVideoPlayer({ uri: url, useCaching: true }, (p) => {
     p.loop = true;
   });
 
