@@ -20,6 +20,7 @@ import {
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { Animated, Pressable } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   registerGlobals,
@@ -775,6 +776,63 @@ function RoomStage({ serverUrl, token, kind, mic, cam }) {
   );
 }
 
+// one tap: pause or resume, two quick taps: like
+function TapVideo({ url, active, onDoubleTap }) {
+  const [paused, setPaused] = useState(false);
+  const [heart, setHeart] = useState(false);
+  const scale = useRef(new Animated.Value(0)).current;
+  const timer = useRef(null);
+
+  useEffect(() => {
+    if (!active) {
+      clearTimeout(timer.current);
+      timer.current = null;
+      setPaused(false);
+    }
+  }, [active]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const press = () => {
+    if (!timer.current) {
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        setPaused((p) => !p);
+      }, 260);
+      return;
+    }
+    clearTimeout(timer.current);
+    timer.current = null;
+    onDoubleTap();
+    setHeart(true);
+    scale.setValue(0.3);
+    Animated.sequence([
+      Animated.spring(scale, { toValue: 1, friction: 4, useNativeDriver: true }),
+      Animated.delay(250),
+      Animated.timing(scale, { toValue: 0, duration: 200, useNativeDriver: true }),
+    ]).start(({ finished }) => {
+      if (finished) setHeart(false);
+    });
+  };
+
+  const center = [StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }];
+  return (
+    <>
+      <VideoPlayer url={url} active={active && !paused} />
+      <Pressable style={StyleSheet.absoluteFill} onPress={press} />
+      {paused ? (
+        <View style={center} pointerEvents="none">
+          <Text style={{ fontSize: 70, color: 'rgba(255,255,255,0.75)' }}>▶</Text>
+        </View>
+      ) : null}
+      {heart ? (
+        <View style={center} pointerEvents="none">
+          <Animated.Text style={{ fontSize: 120, transform: [{ scale }] }}>❤️</Animated.Text>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 function VideoPlayer({ url, active }) {
   // cache on the phone so loops and replays are not downloaded again
   const player = useVideoPlayer({ uri: url, useCaching: true }, (p) => {
@@ -992,6 +1050,8 @@ function AuthScreen({ t, lang, changeLang, onSession }) {
     </KeyboardAvoidingView>
   );
 }
+
+const likingNow = {};
 
 // private 1:1 calls
 const callControl = { start: null };
@@ -2069,6 +2129,17 @@ function AppContent() {
     }
   };
 
+  // a double tap only adds a like, it never removes or repeats it
+  const likeOnce = async (video) => {
+    if (myLikes[video.id] || likingNow[video.id]) return;
+    likingNow[video.id] = true;
+    try {
+      await toggleLike(video);
+    } finally {
+      delete likingNow[video.id];
+    }
+  };
+
   const shareVideo = async (video) => {
     try {
       await Share.share({
@@ -2266,9 +2337,10 @@ function AppContent() {
         style={[styles.video, { backgroundColor: video.color, height: pageHeight }]}
       >
         {video.url && Math.abs(index - currentIndex) <= 1 && (
-          <VideoPlayer
+          <TapVideo
             url={video.url}
             active={index === currentIndex && activeTab === 'Home'}
+            onDoubleTap={() => likeOnce(video)}
           />
         )}
 
@@ -2279,7 +2351,7 @@ function AppContent() {
           </View>
         )}
 
-        <View style={styles.bottomShade} />
+        <View style={styles.bottomShade} pointerEvents="none" />
 
         <View style={styles.videoInfo}>
           <View style={styles.userRow}>
