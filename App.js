@@ -610,6 +610,9 @@ function GlassesButton() {
   const media = ref?.publication?.track?.mediaStreamTrack;
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(-1);
+  const [beauty, setBeauty] = useState(false);
+
+  useEffect(() => () => VyraFilters?.setBeauty(false), []);
 
   useEffect(() => {
     if (!VyraFilters || !media) return;
@@ -630,7 +633,7 @@ function GlassesButton() {
     setSelected(index);
   };
   const circle = (active) => ({
-    width: 46, height: 46, borderRadius: 23, marginHorizontal: 4,
+    width: 42, height: 42, borderRadius: 21, marginHorizontal: 3,
     alignItems: 'center', justifyContent: 'center',
     backgroundColor: active ? '#A855F7' : 'rgba(0,0,0,0.55)',
     borderWidth: active ? 3 : 1, borderColor: '#FFFFFF',
@@ -639,7 +642,7 @@ function GlassesButton() {
   if (!open) {
     return (
       <TouchableOpacity onPress={() => setOpen(true)}
-        style={[circle(selected >= 0), { position: 'absolute', right: 12, bottom: 110 }]}>
+        style={[circle(selected >= 0 || beauty), { position: 'absolute', right: 12, bottom: 110 }]}>
         <Text style={{ fontSize: 24 }}>✨</Text>
       </TouchableOpacity>
     );
@@ -647,6 +650,15 @@ function GlassesButton() {
   return (
     <View style={{ position: 'absolute', left: 0, right: 0, bottom: 110,
       flexDirection: 'row', justifyContent: 'center' }}>
+      <TouchableOpacity
+        onPress={() => {
+          VyraFilters.setBeauty(!beauty);
+          setBeauty(!beauty);
+        }}
+        style={circle(beauty)}
+      >
+        <Text style={{ fontSize: 22 }}>💄</Text>
+      </TouchableOpacity>
       {['🚫', ...VYRA_EFFECTS].map((icon, i) => (
         <TouchableOpacity key={icon} onPress={() => choose(i - 1)} style={circle(selected === i - 1)}>
           <Text style={{ fontSize: 24 }}>{icon}</Text>
