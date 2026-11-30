@@ -992,6 +992,154 @@ function AuthScreen({ t, lang, changeLang, onSession }) {
   );
 }
 
+// private 1:1 calls
+const callControl = { start: null };
+
+function CallLayer({ myId, peer, ensureToken, getToken }) {
+  const [call, setCall] = useState(null);
+  const [mic, setMic] = useState(true);
+  const live = useRef({});
+  const starting = useRef(false);
+  live.current = { call, ensureToken, getToken };
+
+  const request = async (path, options) => {
+    if (!(await live.current.ensureToken())) throw new Error('login');
+    const res = await api(path, options);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'HTTP ' + res.status);
+    return data;
+  };
+  const write = (path, method, body) =>
+    request(path, {
+      method,
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify(body),
+    });
+  const allowed = async (kind) => {
+    if (Platform.OS !== 'android') return true;
+    const list = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+    if (kind === 'video') list.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    const r = await PermissionsAndroid.requestMultiple(list);
+    return list.every((p) => r[p] === 'granted');
+  };
+
+  callControl.start = async (kind) => {
+    if (live.current.call || starting.current || !peer) return;
+    starting.current = true;
+    try {
+      if (await allowed(kind)) {
+        const rows = await write('calls', 'POST', { caller_id: myId, callee_id: peer.id, kind });
+        setMic(true);
+        setCall({ row: rows[0], name: peer.username });
+      }
+    } catch (e) {
+      Alert.alert('Appel impossible', 'Cette personne doit d’abord t’avoir envoyé un message. ' + e.message);
+    }
+    starting.current = false;
+  };
+
+  const finish = (c) => {
+    setCall(null);
+    const status = c.row.callee_id === myId && c.row.status === 'ringing' ? 'rejected' : 'ended';
+    write('calls?id=eq.' + c.row.id, 'PATCH', { status }).catch(() => {});
+  };
+
+  const accept = async () => {
+    const c = live.current.call;
+    try {
+      if (!(await allowed(c.row.kind))) return;
+      const rows = await write('calls?id=eq.' + c.row.id, 'PATCH', { status: 'accepted' });
+      setMic(true);
+      setCall(rows[0] ? { ...c, row: rows[0] } : null);
+    } catch (e) {
+      Alert.alert('Appel impossible', e.message);
+    }
+  };
+
+  const check = async () => {
+    const c = live.current.call;
+    if (!c) {
+      const since = new Date(Date.now() - 45000).toISOString();
+      const rows = await request('calls?select=*&callee_id=eq.' + myId +
+        '&status=eq.ringing&created_at=gt.' + since + '&order=created_at.desc&limit=1');
+      if (!rows[0]) return;
+      const who = await request('profiles?select=username&id=eq.' + rows[0].caller_id);
+      if (!live.current.call) setCall({ row: rows[0], name: who[0] ? who[0].username : '...' });
+      return;
+    }
+    const rows = await request('calls?select=*&id=eq.' + c.row.id);
+    const row = rows[0];
+    if (!live.current.call || live.current.call.row.id !== c.row.id) return;
+    if (!row || row.status === 'ended' || row.status === 'rejected') {
+      setCall(null);
+    } else if (row.status === 'accepted' && !c.token) {
+      const token = await live.current.getToken('call-' + row.id, true);
+      if (live.current.call && live.current.call.row.id === row.id) setCall({ ...c, row, token });
+    } else if (row.status === 'ringing' && Date.now() - Date.parse(row.created_at) > 45000) {
+      finish(c);
+    }
+  };
+
+  const checkRef = useRef(check);
+  checkRef.current = check;
+  const callId = call ? call.row.id : null;
+  useEffect(() => {
+    if (!myId) return;
+    let running = false;
+    const timer = setInterval(async () => {
+      if (running) return;
+      running = true;
+      try {
+        await checkRef.current();
+      } catch (e) {
+        // offline, try again
+      }
+      running = false;
+    }, callId ? 2000 : 5000);
+    return () => clearInterval(timer);
+  }, [myId, callId]);
+
+  if (!call) return null;
+  const incoming = call.row.callee_id === myId && call.row.status === 'ringing';
+  const round = (color) => ({
+    width: 70, height: 70, borderRadius: 35, marginHorizontal: 24,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: color,
+  });
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={() => finish(call)}>
+      <View style={{ flex: 1, backgroundColor: '#080808', paddingVertical: 48 }}>
+        <Text style={{ color: '#FFFFFF', fontSize: 24, textAlign: 'center' }}>@{call.name}</Text>
+        <Text style={{ color: '#AAAAAA', textAlign: 'center', marginTop: 8 }}>
+          {incoming
+            ? (call.row.kind === 'video' ? 'Appel vidéo entrant…' : 'Appel vocal entrant…')
+            : call.token ? 'En communication' : 'Connexion…'}
+        </Text>
+        <View style={{ flex: 1 }}>
+          {call.token ? (
+            <RoomStage serverUrl={LIVEKIT_URL} token={call.token}
+              kind={call.row.kind} mic={mic} cam={true} />
+          ) : null}
+        </View>
+        <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+          {incoming ? (
+            <TouchableOpacity onPress={accept} style={round('#16A34A')}>
+              <Text style={{ fontSize: 28 }}>📞</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity onPress={() => setMic(!mic)} style={round('#333333')}>
+              <Text style={{ fontSize: 28 }}>{mic ? '🎙️' : '🔇'}</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity onPress={() => finish(call)} style={round('#DC2626')}>
+            <Text style={{ fontSize: 28 }}>📵</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState('Home');
   const [activeFeed, setActiveFeed] = useState('forYou');
@@ -3180,6 +3328,8 @@ function AppContent() {
         </KeyboardAvoidingView>
       </Modal>
 
+      <CallLayer myId={myId} peer={chatWith} ensureToken={ensureToken} getToken={getLiveToken} />
+
       <Modal
         visible={chatWith !== null}
         animationType="slide"
@@ -3202,6 +3352,12 @@ function AppContent() {
               <Text style={styles.chatBack}>‹</Text>
             </TouchableOpacity>
             <Text style={styles.chatTitle}>@{chatWith ? chatWith.username : ''}</Text>
+            <TouchableOpacity onPress={() => callControl.start('voice')} style={{ paddingHorizontal: 10 }}>
+              <Text style={{ fontSize: 22 }}>📞</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => callControl.start('video')} style={{ paddingHorizontal: 10 }}>
+              <Text style={{ fontSize: 22 }}>📹</Text>
+            </TouchableOpacity>
             <TouchableOpacity
               onPress={() => chatWith && openReport('user', chatWith.id)}
             >
