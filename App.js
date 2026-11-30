@@ -590,11 +590,26 @@ function StageView({ mirror }) {
 
 const VyraFilters = requireOptionalNativeModule('VyraFilters');
 
+const VYRA_EFFECTS = ['🕶️', '💖', '👑', '🐱'];
+// mirrors the native filter index
+let vyraIndex = -1;
+
+function selectEffect(target) {
+  VyraFilters.setEnabled(false);
+  if (target < 0) return;
+  do {
+    VyraFilters.setEnabled(false);
+    VyraFilters.setEnabled(true);
+    vyraIndex = (vyraIndex + 1) % VYRA_EFFECTS.length;
+  } while (vyraIndex !== target);
+}
+
 function GlassesButton() {
   const tracks = useTracks([Track.Source.Camera]);
   const ref = tracks.find((tr) => isTrackReference(tr) && tr.participant.isLocal);
   const media = ref?.publication?.track?.mediaStreamTrack;
-  const [on, setOn] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState(-1);
 
   useEffect(() => {
     if (!VyraFilters || !media) return;
@@ -606,20 +621,41 @@ function GlassesButton() {
     }
   }, [media]);
 
-  useEffect(() => {
-    VyraFilters?.setEnabled(on);
-    return () => VyraFilters?.setEnabled(false);
-  }, [on]);
+  useEffect(() => () => VyraFilters?.setEnabled(false), []);
 
   if (!VyraFilters || !media) return null;
+
+  const choose = (index) => {
+    selectEffect(index);
+    setSelected(index);
+  };
+  const circle = (active) => ({
+    width: 46, height: 46, borderRadius: 23, marginHorizontal: 4,
+    alignItems: 'center', justifyContent: 'center',
+    backgroundColor: active ? '#A855F7' : 'rgba(0,0,0,0.55)',
+    borderWidth: active ? 3 : 1, borderColor: '#FFFFFF',
+  });
+
+  if (!open) {
+    return (
+      <TouchableOpacity onPress={() => setOpen(true)}
+        style={[circle(selected >= 0), { position: 'absolute', right: 12, bottom: 110 }]}>
+        <Text style={{ fontSize: 24 }}>✨</Text>
+      </TouchableOpacity>
+    );
+  }
   return (
-    <TouchableOpacity
-      onPress={() => setOn(!on)}
-      style={{ position: 'absolute', left: 12, top: '40%', padding: 12, borderRadius: 30,
-        backgroundColor: on ? '#A855F7' : 'rgba(0,0,0,0.5)' }}
-    >
-      <Text style={{ fontSize: 24 }}>👓</Text>
-    </TouchableOpacity>
+    <View style={{ position: 'absolute', left: 0, right: 0, bottom: 110,
+      flexDirection: 'row', justifyContent: 'center' }}>
+      {['🚫', ...VYRA_EFFECTS].map((icon, i) => (
+        <TouchableOpacity key={icon} onPress={() => choose(i - 1)} style={circle(selected === i - 1)}>
+          <Text style={{ fontSize: 24 }}>{icon}</Text>
+        </TouchableOpacity>
+      ))}
+      <TouchableOpacity onPress={() => setOpen(false)} style={circle(false)}>
+        <Text style={{ fontSize: 20, color: '#FFFFFF' }}>✕</Text>
+      </TouchableOpacity>
+    </View>
   );
 }
 
