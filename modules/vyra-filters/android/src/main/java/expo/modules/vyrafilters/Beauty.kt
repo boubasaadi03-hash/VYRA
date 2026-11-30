@@ -9,13 +9,15 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import org.webrtc.JavaI420Buffer
 import org.webrtc.VideoFrame
 import java.nio.ByteBuffer
-import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 object Beauty {
-  // set to false to disable lips color and blush
+  // smoothing strength: 0.0 to 1.0
+  private const val SMOOTH = 0.9f
   private const val MAKEUP = true
 
-  private class Mask(val w: Int, val h: Int, val pixels: IntArray)
+  private class Mask(val w: Int, val h: Int, val pixels: IntArray, val box: Rect)
 
   @Volatile private var busy = false
   @Volatile private var mask: Mask? = null
@@ -41,31 +43,75 @@ object Beauty {
       val u = read(src.dataU, src.strideU, cw, ch)
       val v = read(src.dataV, src.strideV, cw, ch)
       val result = y.copyOf()
-      val steps = intArrayOf(-3, 0, 3)
 
-      for (row in 3 until h - 3) {
-        for (x in 3 until w - 3) {
+      // integral images over the face area only
+      val r = (face.box.width() / 14).coerceIn(3, 14)
+      val x0 = (face.box.left * 2 - r).coerceIn(0, w - 1)
+      val x1 = (face.box.right * 2 + r).coerceIn(x0 + 1, w)
+      val y0 = (face.box.top * 2 - r).coerceIn(0, h - 1)
+      val y1 = (face.box.bottom * 2 + r).coerceIn(y0 + 1, h)
+      val sw = x1 - x0 + 1
+      val sum = IntArray(sw * (y1 - y0 + 1))
+      val sq = LongArray(sum.size)
+      for (row in 1..y1 - y0) {
+        var s = 0
+        var q = 0L
+        for (col in 1..x1 - x0) {
+          val p = y[(y0 + row - 1) * w + x0 + col - 1].toInt() and 255
+          s += p
+          q += (p * p).toLong()
+          val i = row * sw + col
+          sum[i] = sum[i - sw] + s
+          sq[i] = sq[i - sw] + q
+        }
+      }
+
+      for (row in y0 until y1) {
+        for (x in x0 until x1) {
           val skin = (face.pixels[row / 2 * cw + x / 2] shr 16) and 255
           if (skin == 0) continue
+          val a = max(x - r, x0) - x0
+          val b = min(x + r + 1, x1) - x0
+          val c = max(row - r, y0) - y0
+          val d = min(row + r + 1, y1) - y0
+          val n = (b - a) * (d - c)
+          val s = sum[d * sw + b] - sum[c * sw + b] - sum[d * sw + a] + sum[c * sw + a]
+          val q = sq[d * sw + b] - sq[c * sw + b] - sq[d * sw + a] + sq[c * sw + a]
+          val mean = s.toFloat() / n
+          val variance = (q.toFloat() / n - mean * mean).coerceAtLeast(0f)
           val i = row * w + x
           val center = y[i].toInt() and 255
-          var sum = 0
-          var n = 0
-          for (dy in steps) {
-            for (dx in steps) {
-              val s = y[i + dy * w + dx].toInt() and 255
-              if (abs(s - center) < 18) {
-                sum += s
-                n++
-              }
+          // flat skin gets smoothed, strong edges stay sharp
+          val keep = variance / (variance + 220f)
+          val soft = mean + keep * (center - mean)
+          var value = center + (soft - center) * SMOOTH
+          // lift shadows and reduce shine
+          value += value * (255f - value) / 650f
+          if (value > 190f) value = 190f + (value - 190f) * 0.65f
+          result[i] = (center + (value - center) * skin / 255f).toInt().coerceIn(0, 255).toByte()
+        }
+      }
+
+      // even out redness
+      val su = u.copyOf()
+      val sv = v.copyOf()
+      for (row in face.box.top.coerceAtLeast(2) until face.box.bottom.coerceAtMost(ch - 2)) {
+        for (x in face.box.left.coerceAtLeast(2) until face.box.right.coerceAtMost(cw - 2)) {
+          val i = row * cw + x
+          val skin = (face.pixels[i] shr 16) and 255
+          if (skin == 0) continue
+          var a = 0
+          var b = 0
+          for (dy in -2..2 step 2) {
+            for (dx in -2..2 step 2) {
+              a += u[i + dy * cw + dx].toInt() and 255
+              b += v[i + dy * cw + dx].toInt() and 255
             }
           }
-          // keep beard, brows and eyes sharp
-          val keep = ((center - 60) * 4).coerceIn(0, 255)
-          val smooth = (center + 3 * (sum / n)) / 4
-          var value = center + (smooth - center) * keep / 255
-          value += value * (255 - value) / 1100 * keep / 255
-          result[i] = (center + (value - center) * skin / 255).toByte()
+          val u0 = u[i].toInt() and 255
+          val v0 = v[i].toInt() and 255
+          su[i] = (u0 + (a / 9 - u0) * skin / 255).toByte()
+          sv[i] = (v0 + (b / 9 - v0) * skin / 255).toByte()
         }
       }
 
@@ -74,15 +120,15 @@ object Beauty {
           val lips = (face.pixels[i] shr 8) and 255
           val blush = face.pixels[i] and 255
           if (lips + blush == 0) continue
-          val red = (v[i].toInt() and 255) + lips * 14 / 255 + blush * 8 / 255
-          v[i] = red.coerceAtMost(255).toByte()
+          val red = (sv[i].toInt() and 255) + lips * 10 / 255 + blush * 6 / 255
+          sv[i] = red.coerceAtMost(255).toByte()
         }
       }
 
       val out = JavaI420Buffer.allocate(w, h)
       write(result, out.dataY, out.strideY, w, h)
-      write(u, out.dataU, out.strideU, cw, ch)
-      write(v, out.dataV, out.strideV, cw, ch)
+      write(su, out.dataU, out.strideU, cw, ch)
+      write(sv, out.dataV, out.strideV, cw, ch)
       return VideoFrame(out, frame.rotation, frame.timestampNs)
     } finally {
       src.release()
@@ -142,10 +188,17 @@ object Beauty {
       canvas.drawCircle(xy[0], xy[1], radius, brush(Color.BLUE, radius))
     }
 
+    val bounds = RectF(face.boundingBox)
+    m.mapRect(bounds)
+    val box = Rect()
+    bounds.roundOut(box)
+    box.inset(-mw / 30, -mw / 30)
+    box.intersect(0, 0, mw, mh)
+
     val pixels = IntArray(mw * mh)
     bmp.getPixels(pixels, 0, mw, 0, 0, mw, mh)
     bmp.recycle()
-    return Mask(mw, mh, pixels)
+    return Mask(mw, mh, pixels, box)
   }
 
   private fun brush(c: Int, blur: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
