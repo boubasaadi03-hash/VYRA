@@ -22,6 +22,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Animated, Pressable } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as LiveKitAll from '@livekit/react-native';
 import {
   registerGlobals,
   LiveKitRoom,
@@ -643,13 +644,13 @@ function GlassesButton() {
   if (!open) {
     return (
       <TouchableOpacity onPress={() => setOpen(true)}
-        style={[circle(selected >= 0 || beauty), { position: 'absolute', right: 12, bottom: 110 }]}>
+        style={[circle(selected >= 0 || beauty), { position: 'absolute', right: 12, bottom: 150 }]}>
         <Text style={{ fontSize: 24 }}>✨</Text>
       </TouchableOpacity>
     );
   }
   return (
-    <View style={{ position: 'absolute', left: 0, right: 0, bottom: 110,
+    <View style={{ position: 'absolute', left: 0, right: 0, bottom: 150,
       flexDirection: 'row', justifyContent: 'center' }}>
       <TouchableOpacity
         onPress={() => {
@@ -672,7 +673,63 @@ function GlassesButton() {
   );
 }
 
-function LiveStage({ serverUrl, token, publish }) {
+const useLiveParticipants = LiveKitAll.useParticipants;
+
+function ViewerCount({ top }) {
+  const list = useLiveParticipants ? useLiveParticipants() : [];
+  const viewers = Math.max(list.length - 1, 0);
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', left: 14, top }}>
+      <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>👁 {viewers}</Text>
+    </View>
+  );
+}
+
+// hearts floating up on the live screen
+const heartControl = { fire: null };
+
+function HeartRain() {
+  const [hearts, setHearts] = useState([]);
+  const counter = useRef(0);
+
+  useEffect(() => {
+    heartControl.fire = () => {
+      const id = counter.current++;
+      const progress = new Animated.Value(0);
+      const x = Math.random() * 50 - 25;
+      setHearts((list) => [...list.slice(-14), { id, progress, x }]);
+      Animated.timing(progress, { toValue: 1, duration: 1800, useNativeDriver: true }).start(() =>
+        setHearts((list) => list.filter((h) => h.id !== id))
+      );
+    };
+    return () => {
+      heartControl.fire = null;
+    };
+  }, []);
+
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', right: 14, bottom: 0, width: 80, height: 320 }}>
+      {hearts.map((h) => (
+        <Animated.Text
+          key={h.id}
+          style={{
+            position: 'absolute', right: 20, bottom: 0, fontSize: 30,
+            opacity: h.progress.interpolate({ inputRange: [0, 0.7, 1], outputRange: [1, 1, 0] }),
+            transform: [
+              { translateY: h.progress.interpolate({ inputRange: [0, 1], outputRange: [0, -300] }) },
+              { translateX: h.progress.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0, h.x, -h.x] }) },
+              { scale: h.progress.interpolate({ inputRange: [0, 0.15, 1], outputRange: [0.3, 1.1, 1] }) },
+            ],
+          }}
+        >
+          ❤️
+        </Animated.Text>
+      ))}
+    </View>
+  );
+}
+
+function LiveStage({ serverUrl, token, publish, topOffset }) {
   useEffect(() => {
     (async () => {
       try {
@@ -700,6 +757,7 @@ function LiveStage({ serverUrl, token, publish }) {
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
       <StageView mirror={publish} />
+      <ViewerCount top={topOffset || 60} />
       {publish ? <GlassesButton /> : null}
     </LiveKitRoom>
   );
@@ -3602,28 +3660,44 @@ function AppContent() {
       <Modal
         visible={liveSession !== null}
         animationType="slide"
+        statusBarTranslucent
         onRequestClose={leaveLive}
       >
-        <KeyboardAvoidingView
-          style={[styles.container, { paddingTop: insets.top }]}
-          behavior="padding"
-        >
-          <View style={{ flex: 1 }}>
+        <KeyboardAvoidingView style={{ flex: 1, backgroundColor: '#000000' }} behavior="padding">
+          <View style={{ flex: 1, marginBottom: -(insets.bottom + 64) }}>
             {liveSession ? (
               <LiveStage
                 serverUrl={LIVEKIT_URL}
                 token={liveSession.token}
                 publish={liveSession.publish}
+                topOffset={insets.top + 58}
               />
             ) : null}
 
-            <View style={styles.liveTop} pointerEvents="box-none">
-              <View style={styles.liveChip}>
-                <Text style={styles.liveChipText}>LIVE</Text>
+            <View
+              pointerEvents="box-none"
+              style={{ position: 'absolute', top: 0, left: 0, right: 0,
+                paddingTop: insets.top + 8, paddingHorizontal: 12,
+                flexDirection: 'row', alignItems: 'center' }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', borderRadius: 24,
+                  backgroundColor: 'rgba(0,0,0,0.4)', padding: 4, paddingRight: 10 }}>
+                  <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: '#A855F7',
+                    alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+                      {liveSession ? String(liveSession.live.host_name || '?').charAt(0).toUpperCase() : ''}
+                    </Text>
+                  </View>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700', marginHorizontal: 8, maxWidth: 140 }}
+                    numberOfLines={1}>
+                    {liveSession ? liveSession.live.host_name : ''}
+                  </Text>
+                  <View style={styles.liveChip}>
+                    <Text style={styles.liveChipText}>LIVE</Text>
+                  </View>
+                </View>
               </View>
-              <Text style={styles.liveHost}>
-                @{liveSession ? liveSession.live.host_name : ''}
-              </Text>
               <TouchableOpacity style={styles.liveCloseBtn} onPress={leaveLive}>
                 <Text style={styles.liveClose}>
                   {liveSession && liveSession.publish ? t('endLive') : '✕'}
@@ -3631,10 +3705,14 @@ function AppContent() {
               </TouchableOpacity>
             </View>
 
-            <View style={styles.liveChat} pointerEvents="box-none">
+            <View
+              pointerEvents="box-none"
+              style={{ position: 'absolute', left: 12, right: 90, bottom: insets.bottom + 64 + 8,
+                maxHeight: '38%', justifyContent: 'flex-end' }}
+            >
               {liveMsgs
                 .filter((m) => !blocked[m.user_id])
-                .slice(-6)
+                .slice(-7)
                 .map((m) => (
                   <Text key={m.id} style={styles.liveMsg}>
                     <Text style={{ fontWeight: 'bold', color: '#D8B4FE' }}>@{m.username} </Text>
@@ -3642,19 +3720,47 @@ function AppContent() {
                   </Text>
                 ))}
             </View>
+
+            {liveSession && !liveSession.publish ? (
+              <View style={{ position: 'absolute', right: 12, bottom: insets.bottom + 64 + 8, alignItems: 'center' }}>
+                <TouchableOpacity
+                  onPress={() => heartControl.fire && heartControl.fire()}
+                  style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(0,0,0,0.4)',
+                    alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}
+                >
+                  <Text style={{ fontSize: 26 }}>❤️</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() =>
+                    Share.share({ message: 'Regarde ' + liveSession.live.host_name + ' en direct sur VYRA !' })
+                  }
+                  style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(0,0,0,0.4)',
+                    alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Text style={{ fontSize: 24 }}>↗️</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+            <HeartRain />
           </View>
 
-          <View style={[styles.chatInputRow, { paddingBottom: insets.bottom + 10 }]}>
+          <View style={{ height: insets.bottom + 64, flexDirection: 'row', alignItems: 'center',
+            paddingHorizontal: 12, paddingBottom: insets.bottom }}>
             <TextInput
-              style={styles.commentInput}
+              style={{ flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, color: '#FFFFFF',
+                backgroundColor: 'rgba(0,0,0,0.45)' }}
               placeholder={t('liveMsgPlaceholder')}
-              placeholderTextColor="#777777"
+              placeholderTextColor="#BBBBBB"
               value={liveText}
               onChangeText={setLiveText}
               maxLength={200}
             />
-            <TouchableOpacity style={styles.sendBtn} onPress={sendLiveMsg}>
-              <Text style={styles.sendBtnText}>{t('send')}</Text>
+            <TouchableOpacity
+              onPress={sendLiveMsg}
+              style={{ width: 44, height: 44, borderRadius: 22, marginLeft: 8, backgroundColor: '#A855F7',
+                alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 18 }}>➤</Text>
             </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
