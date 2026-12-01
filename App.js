@@ -36,6 +36,7 @@ import { requireOptionalNativeModule } from 'expo';
 
 registerGlobals();
 import { LinearGradient } from 'expo-linear-gradient';
+import { Ionicons } from '@expo/vector-icons';
 
 const SUPABASE_URL = 'https://izaovotpdkfabizdzpew.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_pZGo3ceCADgIYO_NF85Ujw_exlkdErd';
@@ -555,6 +556,8 @@ const ROOM_KINDS = {
   roomVideo: 'video',
   roomPrivate: 'private',
 };
+
+const NAV_ICONS = { Home: 'home', Follow: 'compass', Ranking: 'trophy', Profile: 'person' };
 
 const NAV = [
   ['Home', '🏠', 'navHome'],
@@ -1173,6 +1176,7 @@ async function writeReaction(videoId, emoji, myId, ensureToken) {
 function ReactionButton({ video, liked, likes, myId, ensureToken, toggleLike }) {
   const [, refresh] = useState(0);
   const [open, setOpen] = useState(false);
+  const pop = useRef(new Animated.Value(1)).current;
   const id = String(video.id);
 
   useEffect(() => {
@@ -1186,6 +1190,12 @@ function ReactionButton({ video, liked, likes, myId, ensureToken, toggleLike }) 
 
   const mine = myId ? reactStore.mine[id] : null;
   const counts = reactStore.counts[id] || {};
+
+  useEffect(() => {
+    if (!liked && !mine) return;
+    pop.setValue(0.7);
+    Animated.spring(pop, { toValue: 1, friction: 3, tension: 140, useNativeDriver: true }).start();
+  }, [liked, mine]);
 
   const choose = async (emoji) => {
     setOpen(false);
@@ -1209,7 +1219,18 @@ function ReactionButton({ video, liked, likes, myId, ensureToken, toggleLike }) 
           loadReactions(myId, ensureToken);
         }}
       >
-        <Text style={styles.actionIcon}>{mine || (liked ? '❤️' : '🤍')}</Text>
+        <Animated.View style={{ transform: [{ scale: pop }] }}>
+          {mine ? (
+            <Text style={{ fontSize: 30 }}>{mine}</Text>
+          ) : (
+            <Ionicons
+              name={liked ? 'heart' : 'heart-outline'}
+              size={34}
+              color={liked ? '#FF3B5C' : '#FFFFFF'}
+              style={styles.iconShadow}
+            />
+          )}
+        </Animated.View>
         <Text style={styles.actionText}>{formatCount(mine ? counts[mine] || 0 : likes)}</Text>
       </TouchableOpacity>
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
@@ -1471,7 +1492,7 @@ function NotesBell({ myId, ensureToken, openChat }) {
   return (
     <>
       <TouchableOpacity onPress={show}>
-        <Text style={styles.headerIcon}>🔔</Text>
+        <Ionicons name="notifications-outline" size={26} color="#FFFFFF" />
         {unread > 0 ? (
           <View style={styles.bellBadge}>
             <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
@@ -2597,7 +2618,7 @@ function AppContent() {
 
         <View style={styles.headerIcons}>
           <TouchableOpacity onPress={() => setActiveTab('Follow')}>
-            <Text style={styles.headerIcon}>🔍</Text>
+            <Ionicons name="search-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
           <NotesBell myId={myId} ensureToken={ensureToken} openChat={openChat} />
           <TouchableOpacity
@@ -2693,11 +2714,18 @@ function AppContent() {
             style={styles.avatarWrap}
             onPress={() => openUser(video.user_id, video.user)}
           >
-            <View style={styles.avatar}>
-              <Text style={styles.avatarLetter}>
-                {(video.user || '?').charAt(0).toUpperCase()}
-              </Text>
-            </View>
+            <LinearGradient
+              colors={['#F9CE34', '#EE2A7B', '#6228D7']}
+              start={{ x: 0, y: 1 }}
+              end={{ x: 1, y: 0 }}
+              style={{ width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <View style={[styles.avatar, { width: 54, height: 54, borderRadius: 27, borderWidth: 3, borderColor: '#0A0612' }]}>
+                <Text style={styles.avatarLetter}>
+                  {(video.user || '?').charAt(0).toUpperCase()}
+                </Text>
+              </View>
+            </LinearGradient>
             {showFollow && !isFollowed && (
               <TouchableOpacity
                 style={styles.avatarPlus}
@@ -2718,33 +2746,32 @@ function AppContent() {
           />
 
           <TouchableOpacity style={styles.action} onPress={() => openComments(video)}>
-            <Text style={styles.actionIcon}>💬</Text>
+            <Ionicons name="chatbubble-outline" size={30} color="#FFFFFF" style={styles.iconShadow} />
             <Text style={styles.actionText}>{formatCount(c.comments)}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={styles.action} onPress={() => shareVideo(video)}>
-            <Text style={styles.actionIcon}>↗️</Text>
+            <Ionicons name="paper-plane-outline" size={28} color="#FFFFFF" style={styles.iconShadow} />
             <Text style={styles.actionText}>{t('share')}</Text>
           </TouchableOpacity>
 
           {showFollow && (
             <TouchableOpacity style={styles.action} onPress={() => setMenuVideo(video)}>
-              <Text style={styles.actionIcon}>⋯</Text>
+              <Ionicons name="ellipsis-horizontal" size={26} color="#FFFFFF" style={styles.iconShadow} />
             </TouchableOpacity>
           )}
 
           <View style={styles.railDivider} />
 
           {[
-            ['📡', 'LIVE', () => setActiveTab('Live'), '#FF2D55'],
-            ['💬', 'CHAT', () => setActiveTab('Chat'), '#7DD3FC'],
-            ['👥', 'ROOMS', () => openHub('rooms'), '#86EFAC'],
-            ['📣', 'ADS', () => openHub('ads'), '#FCD34D'],
-            ['🏆', 'REWARDS', () => openHub('rewards'), '#FBBF24'],
+            ['radio', 'LIVE', () => setActiveTab('Live'), '#FF2D55'],
+            ['chatbubbles-outline', 'CHAT', () => setActiveTab('Chat'), '#7DD3FC'],
+            ['people-outline', 'ROOMS', () => openHub('rooms'), '#86EFAC'],
+            ['megaphone-outline', 'ADS', () => openHub('ads'), '#FCD34D'],
+            ['trophy-outline', 'REWARDS', () => openHub('rewards'), '#FBBF24'],
           ].map(([icon, label, fn, color]) => (
-            <TouchableOpacity key={label} style={styles.shortcut} onPress={fn}>
-              <Text style={styles.shortcutIcon}>{icon}</Text>
-              <Text style={[styles.shortcutText, { color: color }]}>{label}</Text>
+            <TouchableOpacity key={label} style={styles.glassBtn} onPress={fn}>
+              <Ionicons name={icon} size={20} color={color} />
             </TouchableOpacity>
           ))}
         </View>
@@ -3986,7 +4013,7 @@ function AppContent() {
                   end={{ x: 1, y: 1 }}
                   style={styles.navPlus}
                 >
-                  <Text style={styles.navPlusText}>＋</Text>
+                  <Ionicons name="add" size={28} color="#FFFFFF" />
                 </LinearGradient>
               </TouchableOpacity>
             );
@@ -3998,7 +4025,11 @@ function AppContent() {
               style={styles.navItem}
               onPress={() => setActiveTab(key)}
             >
-              <Text style={[styles.navIcon, active && styles.navIconActive]}>{icon}</Text>
+              <Ionicons
+                name={NAV_ICONS[key] + (active ? '' : '-outline')}
+                size={25}
+                color={active ? '#FFFFFF' : '#8E8E93'}
+              />
               <Text style={[styles.navText, active && styles.activeNav]}>{t(label)}</Text>
             </TouchableOpacity>
           );
@@ -4174,7 +4205,7 @@ const styles = StyleSheet.create({
     right: 10,
     bottom: 20,
     alignItems: 'center',
-    gap: 11,
+    gap: 13,
   },
 
   avatarWrap: {
@@ -4231,6 +4262,26 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 3,
     fontWeight: '600',
+    textShadowColor: 'rgba(0,0,0,0.6)',
+    textShadowRadius: 4,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+
+  iconShadow: {
+    textShadowColor: 'rgba(0,0,0,0.5)',
+    textShadowRadius: 6,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+
+  glassBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
   },
 
   bottomBar: {
@@ -5018,9 +5069,9 @@ const styles = StyleSheet.create({
   },
 
   navPlus: {
-    width: 62,
-    height: 40,
-    borderRadius: 20,
+    width: 56,
+    height: 38,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
