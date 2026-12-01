@@ -1329,6 +1329,138 @@ function CallLayer({ myId, peer, ensureToken, getToken }) {
   );
 }
 
+// notifications list (bell in the header)
+const noteAgo = (iso) => {
+  const sec = (Date.now() - Date.parse(iso)) / 1000;
+  if (sec < 60) return 'maintenant';
+  if (sec < 3600) return Math.floor(sec / 60) + ' min';
+  if (sec < 86400) return Math.floor(sec / 3600) + ' h';
+  return Math.floor(sec / 86400) + ' j';
+};
+
+function noteText(n, name) {
+  const who = '@' + name;
+  if (n.type === 'message') return who + ' t’a écrit : ' + n.info;
+  if (n.type === 'call') return who + (n.info === 'video' ? ' t’a appelé en vidéo' : ' t’a appelé');
+  if (n.type === 'like') return who + ' a aimé ta vidéo';
+  if (n.type === 'reaction') return who + ' a réagi ' + n.info + ' à ta vidéo';
+  if (n.type === 'comment') return who + ' a commenté : ' + n.info;
+  return who + ' te suit maintenant';
+}
+
+const NOTE_ICONS = { message: '💬', call: '📞', like: '❤️', reaction: '😍', comment: '🗨️', follow: '👤' };
+
+function NotesBell({ myId, ensureToken, openChat }) {
+  const [unread, setUnread] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState([]);
+  const [names, setNames] = useState({});
+  const [fresh, setFresh] = useState({});
+
+  const request = async (path, options) => {
+    if (!(await ensureToken())) throw new Error('login');
+    const res = await api(path, options);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.status === 204 ? null : res.json();
+  };
+
+  const count = async () => {
+    try {
+      const rows = await request('notifications?select=id&read=eq.false&limit=100');
+      setUnread(rows ? rows.length : 0);
+    } catch (e) {
+      // offline
+    }
+  };
+
+  useEffect(() => {
+    if (!myId) {
+      setUnread(0);
+      return;
+    }
+    count();
+    const timer = setInterval(count, 45000);
+    return () => clearInterval(timer);
+  }, [myId]);
+
+  const show = async () => {
+    setOpen(true);
+    try {
+      const rows = (await request('notifications?select=*&order=created_at.desc&limit=50')) || [];
+      const ids = [...new Set(rows.map((r) => r.actor_id).filter(Boolean))];
+      if (ids.length) {
+        const people = await request('profiles?select=id,username&id=in.(' + ids.join(',') + ')');
+        const map = {};
+        people.forEach((p) => (map[p.id] = p.username));
+        setNames(map);
+      }
+      const isNew = {};
+      rows.forEach((r) => (isNew[r.id] = !r.read));
+      setFresh(isNew);
+      setItems(rows);
+      if (rows.some((r) => !r.read)) {
+        setUnread(0);
+        await request('notifications?read=eq.false', {
+          method: 'PATCH',
+          body: JSON.stringify({ read: true }),
+        });
+      }
+    } catch (e) {
+      // keep what is shown
+    }
+  };
+
+  return (
+    <>
+      <TouchableOpacity onPress={show}>
+        <Text style={styles.headerIcon}>🔔</Text>
+        {unread > 0 ? (
+          <View style={styles.bellBadge}>
+            <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
+          </View>
+        ) : null}
+      </TouchableOpacity>
+      <Modal visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: '#080808', paddingTop: 40 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+            <Text style={{ flex: 1, color: '#FFFFFF', fontSize: 22, fontWeight: '700' }}>Notifications</Text>
+            <TouchableOpacity onPress={() => setOpen(false)}>
+              <Text style={{ color: '#FFFFFF', fontSize: 24 }}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <ScrollView>
+            {items.length === 0 ? (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 60 }}>
+                Aucune notification pour le moment
+              </Text>
+            ) : null}
+            {items.map((n) => {
+              const name = names[n.actor_id] || '...';
+              const chat = n.type === 'message' || n.type === 'call';
+              return (
+                <TouchableOpacity
+                  key={n.id}
+                  disabled={!chat}
+                  onPress={() => {
+                    setOpen(false);
+                    openChat(n.actor_id, name);
+                  }}
+                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12,
+                    paddingHorizontal: 16, backgroundColor: fresh[n.id] ? '#1B1230' : 'transparent' }}
+                >
+                  <Text style={{ fontSize: 26, marginRight: 12 }}>{NOTE_ICONS[n.type] || '🔔'}</Text>
+                  <Text style={{ flex: 1, color: '#FFFFFF' }} numberOfLines={2}>{noteText(n, name)}</Text>
+                  <Text style={{ color: '#888888', marginLeft: 8 }}>{noteAgo(n.created_at)}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState('Home');
   const [activeFeed, setActiveFeed] = useState('forYou');
@@ -2409,14 +2541,7 @@ function AppContent() {
           <TouchableOpacity onPress={() => setActiveTab('Follow')}>
             <Text style={styles.headerIcon}>🔍</Text>
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => setActiveTab('Chat')}>
-            <Text style={styles.headerIcon}>🔔</Text>
-            {totalUnread > 0 ? (
-              <View style={styles.bellBadge}>
-                <Text style={styles.badgeText}>{totalUnread > 9 ? '9+' : totalUnread}</Text>
-              </View>
-            ) : null}
-          </TouchableOpacity>
+          <NotesBell myId={myId} ensureToken={ensureToken} openChat={openChat} />
           <TouchableOpacity
             style={styles.headerAvatar}
             onPress={() => setActiveTab('Profile')}
