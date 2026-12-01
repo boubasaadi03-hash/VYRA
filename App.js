@@ -1053,6 +1053,134 @@ function AuthScreen({ t, lang, changeLang, onSession }) {
 
 const likingNow = {};
 
+// emoji reactions (the heart stays in the likes table)
+const EMOJIS = ['👍', '😂', '😍', '😮', '😢', '🔥', '👏'];
+const reactStore = { counts: {}, mine: {}, user: undefined, busy: {}, listeners: new Set() };
+const reactNotify = () => reactStore.listeners.forEach((f) => f((n) => n + 1));
+
+async function loadReactions(myId, ensureToken) {
+  try {
+    if (myId) await ensureToken();
+    const res = await api('rpc/reaction_counts', { method: 'POST', body: '{}' });
+    const rows = await res.json();
+    if (!res.ok) return;
+    const counts = {};
+    rows.forEach((r) => {
+      counts[r.video_id] = { ...(counts[r.video_id] || {}), [r.emoji]: Number(r.total) };
+    });
+    const mine = {};
+    if (myId) {
+      const own = await api('reactions?select=video_id,emoji&user_id=eq.' + myId);
+      if (own.ok) (await own.json()).forEach((r) => (mine[r.video_id] = r.emoji));
+    }
+    reactStore.counts = counts;
+    reactStore.mine = mine;
+    reactNotify();
+  } catch (e) {
+    // offline
+  }
+}
+
+// emoji = null removes my reaction
+async function writeReaction(videoId, emoji, myId, ensureToken) {
+  const id = String(videoId);
+  const prev = reactStore.mine[id] || null;
+  if (prev === emoji || reactStore.busy[id] || !myId) return;
+  reactStore.busy[id] = true;
+  const counts = { ...(reactStore.counts[id] || {}) };
+  if (prev) counts[prev] = Math.max(0, (counts[prev] || 0) - 1);
+  if (emoji) counts[emoji] = (counts[emoji] || 0) + 1;
+  reactStore.counts[id] = counts;
+  reactStore.mine[id] = emoji;
+  reactNotify();
+  try {
+    if (!(await ensureToken())) throw new Error('login');
+    const res = emoji
+      ? await api('reactions?on_conflict=video_id,user_id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify({ video_id: id, user_id: myId, emoji }),
+        })
+      : await api('reactions?video_id=eq.' + encodeURIComponent(id) + '&user_id=eq.' + myId, {
+          method: 'DELETE',
+        });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+  } catch (e) {
+    Alert.alert('Réaction non enregistrée', e.message);
+    await loadReactions(myId, ensureToken);
+  }
+  delete reactStore.busy[id];
+}
+
+function ReactionButton({ video, liked, likes, myId, ensureToken, toggleLike }) {
+  const [, refresh] = useState(0);
+  const [open, setOpen] = useState(false);
+  const id = String(video.id);
+
+  useEffect(() => {
+    reactStore.listeners.add(refresh);
+    if (reactStore.user !== myId) {
+      reactStore.user = myId;
+      loadReactions(myId, ensureToken);
+    }
+    return () => reactStore.listeners.delete(refresh);
+  }, [myId]);
+
+  const mine = myId ? reactStore.mine[id] : null;
+  const counts = reactStore.counts[id] || {};
+
+  const choose = async (emoji) => {
+    setOpen(false);
+    if (emoji === '❤️') {
+      toggleLike(video);
+      return;
+    }
+    const next = mine === emoji ? null : emoji;
+    // one reaction per user: an emoji replaces the heart
+    if (next && liked) toggleLike(video);
+    await writeReaction(id, next, myId, ensureToken);
+  };
+
+  return (
+    <>
+      <TouchableOpacity
+        style={styles.action}
+        onPress={() => (mine ? choose(mine) : toggleLike(video))}
+        onLongPress={() => {
+          setOpen(true);
+          loadReactions(myId, ensureToken);
+        }}
+      >
+        <Text style={styles.actionIcon}>{mine || (liked ? '❤️' : '🤍')}</Text>
+        <Text style={styles.actionText}>{formatCount(mine ? counts[mine] || 0 : likes)}</Text>
+      </TouchableOpacity>
+      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+        <Pressable
+          style={{ flex: 1, justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)' }}
+          onPress={() => setOpen(false)}
+        >
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center',
+            margin: 24, padding: 12, borderRadius: 24, backgroundColor: '#1C1C1E' }}>
+            {['❤️', ...EMOJIS].map((emoji) => {
+              const active = emoji === '❤️' ? liked : mine === emoji;
+              return (
+                <TouchableOpacity key={emoji} onPress={() => choose(emoji)}
+                  style={{ width: 64, alignItems: 'center', paddingVertical: 8, borderRadius: 16,
+                    backgroundColor: active ? '#A855F7' : 'transparent' }}>
+                  <Text style={{ fontSize: 32 }}>{emoji}</Text>
+                  <Text style={{ color: '#FFFFFF' }}>
+                    {formatCount(emoji === '❤️' ? likes : counts[emoji] || 0)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
+    </>
+  );
+}
+
 // private 1:1 calls
 const callControl = { start: null };
 
@@ -2103,6 +2231,8 @@ function AppContent() {
     if (!token || !myId) return;
     const id = video.id;
     const liked = !!myLikes[id];
+    // one reaction per user: the heart replaces an emoji
+    if (!liked) writeReaction(id, null, myId, ensureToken);
     setMyLikes((p) => ({ ...p, [id]: !liked }));
     setStats((p) => {
       const cur = p[id] || { likes: 0, comments: 0 };
@@ -2395,10 +2525,14 @@ function AppContent() {
             )}
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.action} onPress={() => toggleLike(video)}>
-            <Text style={styles.actionIcon}>{myLikes[video.id] ? '❤️' : '🤍'}</Text>
-            <Text style={styles.actionText}>{formatCount(c.likes)}</Text>
-          </TouchableOpacity>
+          <ReactionButton
+            video={video}
+            liked={!!myLikes[video.id]}
+            likes={c.likes}
+            myId={myId}
+            ensureToken={ensureToken}
+            toggleLike={toggleLike}
+          />
 
           <TouchableOpacity style={styles.action} onPress={() => openComments(video)}>
             <Text style={styles.actionIcon}>💬</Text>
