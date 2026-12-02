@@ -894,11 +894,15 @@ function TapVideo({ url, active, onDoubleTap }) {
   );
 }
 
-function VideoPlayer({ url, active }) {
+function VideoPlayer({ url, active, muted }) {
   // cache on the phone so loops and replays are not downloaded again
   const player = useVideoPlayer({ uri: url, useCaching: true }, (p) => {
     p.loop = true;
   });
+
+  useEffect(() => {
+    player.muted = !!muted;
+  }, [muted, player]);
 
   useEffect(() => {
     if (active) {
@@ -1423,11 +1427,12 @@ function noteText(n, name) {
   if (n.type === 'call') return who + (n.info === 'video' ? ' t’a appelé en vidéo' : ' t’a appelé');
   if (n.type === 'like') return who + ' a aimé ta vidéo';
   if (n.type === 'reaction') return who + ' a réagi ' + n.info + ' à ta vidéo';
+  if (n.type === 'battle') return who + (n.info === 'start' ? ' a accepté ton défi ⚔️' : ' te défie en Battle ⚔️');
   if (n.type === 'comment') return who + ' a commenté : ' + n.info;
   return who + ' te suit maintenant';
 }
 
-const NOTE_ICONS = { message: '💬', call: '📞', like: '❤️', reaction: '😍', comment: '🗨️', follow: '👤' };
+const NOTE_ICONS = { battle: '⚔️', message: '💬', call: '📞', like: '❤️', reaction: '😍', comment: '🗨️', follow: '👤' };
 
 function NotesBell({ myId, ensureToken, openChat }) {
   const [unread, setUnread] = useState(0);
@@ -1515,14 +1520,15 @@ function NotesBell({ myId, ensureToken, openChat }) {
             ) : null}
             {items.map((n) => {
               const name = names[n.actor_id] || '...';
-              const chat = n.type === 'message' || n.type === 'call';
+              const chat = n.type === 'message' || n.type === 'call' || n.type === 'battle';
               return (
                 <TouchableOpacity
                   key={n.id}
                   disabled={!chat}
                   onPress={() => {
                     setOpen(false);
-                    openChat(n.actor_id, name);
+                    if (n.type === 'battle') battleControl.open && battleControl.open(Number(n.video_id));
+                    else openChat(n.actor_id, name);
                   }}
                   style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12,
                     paddingHorizontal: 16, backgroundColor: fresh[n.id] ? '#1B1230' : 'transparent' }}
@@ -1537,6 +1543,348 @@ function NotesBell({ myId, ensureToken, openChat }) {
         </View>
       </Modal>
     </>
+  );
+}
+
+// battles between videos
+const battleControl = { hub: null, open: null };
+
+function BattleLayer({ myId, ensureToken }) {
+  const [view, setView] = useState(null);
+  const [invites, setInvites] = useState([]);
+  const [running, setRunning] = useState([]);
+  const [names, setNames] = useState({});
+  const [videos, setVideos] = useState([]);
+  const [target, setTarget] = useState(null);
+  const [nameInput, setNameInput] = useState('');
+  const [pickFor, setPickFor] = useState(null);
+  const [cur, setCur] = useState(null);
+  const [score, setScore] = useState({ status: 'active', a: 0, b: 0, left: 0 });
+  const [extra, setExtra] = useState({ a: 0, b: 0 });
+  const [seconds, setSeconds] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef({ a: 0, b: 0 });
+  const endAt = useRef(0);
+
+  const call = async (path, options) => {
+    if (!(await ensureToken())) throw new Error('Connecte-toi d’abord');
+    const res = await api(path, options);
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) throw new Error((data && (data.message || data.error)) || 'HTTP ' + res.status);
+    return data;
+  };
+  const rpc = (name, body) => call('rpc/' + name, { method: 'POST', body: JSON.stringify(body) });
+  const fail = (e) => Alert.alert('Battle', e.message);
+
+  const loadHub = async () => {
+    try {
+      const now = new Date().toISOString();
+      const inv = await call('battles?select=*&opponent_id=eq.' + myId + '&status=eq.invited&order=created_at.desc&limit=10');
+      const act = await call('battles?select=*&status=eq.active&ends_at=gt.' + now + '&order=ends_at.asc&limit=10');
+      setInvites(inv);
+      setRunning(act);
+      const ids = [...new Set([...inv, ...act].flatMap((b) => [b.challenger_id, b.opponent_id]))];
+      if (ids.length) {
+        const people = await call('profiles?select=id,username&id=in.(' + ids.join(',') + ')');
+        const map = {};
+        people.forEach((p) => (map[p.id] = p.username));
+        setNames(map);
+      }
+    } catch (e) {
+      // keep what is shown
+    }
+  };
+
+  const startPick = async () => {
+    try {
+      const rows = await call('videos?select=id,description&user_id=eq.' + myId + '&order=created_at.desc&limit=20');
+      setVideos(rows || []);
+      setView('pick');
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const openBattle = async (id) => {
+    try {
+      const rows = await call('battles?select=*&id=eq.' + id);
+      const b = rows && rows[0];
+      if (!b) return;
+      if (b.status === 'invited') {
+        if (b.opponent_id === myId) {
+          setPickFor({ mode: 'accept', battle: b });
+          await startPick();
+        }
+        return;
+      }
+      if (b.status !== 'active' || !b.opponent_video) {
+        Alert.alert('Battle', 'Ce défi n’est plus disponible.');
+        return;
+      }
+      const vids = await call('videos?select=id,username,video_url&id=in.(' + b.challenger_video + ',' + b.opponent_video + ')');
+      const byId = {};
+      vids.forEach((v) => (byId[String(v.id)] = v));
+      pending.current = { a: 0, b: 0 };
+      setExtra({ a: 0, b: 0 });
+      setScore({ status: 'active', a: 0, b: 0, left: 0 });
+      setCur({ battle: b, a: byId[b.challenger_video], b: byId[b.opponent_video] });
+      setView('watch');
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  battleControl.hub = () => {
+    if (!myId) {
+      Alert.alert('Battle', 'Connecte-toi d’abord');
+      return;
+    }
+    setView('hub');
+    loadHub();
+  };
+  battleControl.open = (id) => {
+    if (myId) openBattle(id);
+  };
+
+  const challenge = async () => {
+    const name = nameInput.trim().replace(/^@/, '');
+    if (!name) return;
+    try {
+      const rows = await call('profiles?select=id,username&username=eq.' + encodeURIComponent(name) + '&limit=1');
+      if (!rows[0] || rows[0].id === myId) {
+        Alert.alert('Battle', 'Utilisateur introuvable.');
+        return;
+      }
+      setTarget({ id: rows[0].id, name: rows[0].username });
+      setPickFor({ mode: 'create' });
+      await startPick();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const chooseVideo = async (video) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (pickFor.mode === 'accept') {
+        await rpc('battle_respond', { p_battle: pickFor.battle.id, p_accept: true, p_video: String(video.id) });
+        await openBattle(pickFor.battle.id);
+      } else {
+        await rpc('battle_create', { p_opponent: target.id, p_video: String(video.id) });
+        Alert.alert('Battle', 'Défi envoyé à @' + target.name);
+        setNameInput('');
+        setView('hub');
+        loadHub();
+      }
+    } catch (e) {
+      fail(e);
+    }
+    setBusy(false);
+  };
+
+  const decline = async (b) => {
+    try {
+      await rpc('battle_respond', { p_battle: b.id, p_accept: false, p_video: null });
+      loadHub();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  useEffect(() => {
+    if (view !== 'watch' || !cur) return;
+    let stop = false;
+    const id = cur.battle.id;
+    const tick = async () => {
+      try {
+        const st = await rpc('battle_state', { p_battle: id });
+        if (stop || !st) return;
+        setScore(st);
+        endAt.current = Date.now() + st.left * 1000;
+        setExtra({ a: pending.current.a, b: pending.current.b });
+      } catch (e) {
+        // try again
+      }
+    };
+    tick();
+    const poll = setInterval(tick, 3000);
+    const clock = setInterval(() => setSeconds(Math.max(0, Math.round((endAt.current - Date.now()) / 1000))), 500);
+    const flush = setInterval(async () => {
+      for (const side of ['a', 'b']) {
+        const n = Math.min(pending.current[side], 10);
+        if (n > 0) {
+          pending.current[side] -= n;
+          try {
+            await rpc('battle_vote', { p_battle: id, p_side: side, p_count: n });
+          } catch (e) {
+            pending.current[side] = 0;
+          }
+        }
+      }
+    }, 1500);
+    return () => {
+      stop = true;
+      clearInterval(poll);
+      clearInterval(clock);
+      clearInterval(flush);
+    };
+  }, [view, cur]);
+
+  const close = () => {
+    setView(null);
+    setCur(null);
+  };
+  const dark = { flex: 1, backgroundColor: '#080808', paddingTop: 44 };
+  const white = { color: '#FFFFFF' };
+  const button = (color) => ({ backgroundColor: color, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 16 });
+
+  if (!view) return null;
+
+  if (view === 'pick') {
+    return (
+      <Modal visible animationType="slide" onRequestClose={() => setView('hub')}>
+        <View style={dark}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+            <Text style={[white, { flex: 1, fontSize: 20, fontWeight: '700' }]}>
+              {pickFor && pickFor.mode === 'accept' ? 'Choisis ta vidéo pour le duel' : 'Ta vidéo contre @' + (target ? target.name : '')}
+            </Text>
+            <TouchableOpacity onPress={() => setView('hub')}>
+              <Text style={[white, { fontSize: 24 }]}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <ScrollView>
+            {videos.length === 0 ? (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 50 }}>Tu n’as pas encore de vidéo.</Text>
+            ) : null}
+            {videos.map((v) => (
+              <TouchableOpacity key={v.id} onPress={() => chooseVideo(v)} disabled={busy}
+                style={{ padding: 16, borderBottomWidth: 1, borderBottomColor: '#222222' }}>
+                <Text style={white} numberOfLines={2}>🎬 {v.description || 'Vidéo #' + v.id}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      </Modal>
+    );
+  }
+
+  if (view === 'watch' && cur) {
+    const a = score.a + extra.a;
+    const b = score.b + extra.b;
+    const total = Math.max(a + b, 1);
+    const isPlayer = cur.battle.challenger_id === myId || cur.battle.opponent_id === myId;
+    const finished = score.status === 'finished';
+    const pane = (side, v, color) => (
+      <View style={{ flex: 1, backgroundColor: '#111111', overflow: 'hidden' }}>
+        {v ? <VideoPlayer url={v.video_url} active muted={side === 'b'} /> : null}
+        <View style={{ position: 'absolute', left: 8, bottom: 8, right: 8, flexDirection: 'row', alignItems: 'center' }}>
+          <Text style={[white, { flex: 1, fontWeight: '700' }]} numberOfLines={1}>@{v ? v.username : '...'}</Text>
+          {!isPlayer && !finished ? (
+            <TouchableOpacity onPress={() => {
+              pending.current[side] += 1;
+              setExtra((e) => ({ ...e, [side]: e[side] + 1 }));
+            }} style={{ width: 54, height: 54, borderRadius: 27, backgroundColor: color, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ fontSize: 26 }}>❤️</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      </View>
+    );
+    return (
+      <Modal visible animationType="slide" onRequestClose={close}>
+        <View style={dark}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 10 }}>
+            <Text style={[white, { flex: 1, fontSize: 20, fontWeight: '800' }]}>⚔️ BATTLE</Text>
+            <Text style={[white, { fontSize: 20, fontWeight: '700', marginRight: 16 }]}>
+              {finished ? 'Terminé' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')}
+            </Text>
+            <TouchableOpacity onPress={close}>
+              <Text style={[white, { fontSize: 24 }]}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={{ flex: 1, flexDirection: 'row' }}>
+            {pane('a', cur.a, '#EC4899')}
+            <View style={{ width: 2, backgroundColor: '#000000' }} />
+            {pane('b', cur.b, '#3B82F6')}
+          </View>
+          <View style={{ padding: 16 }}>
+            <View style={{ flexDirection: 'row', height: 14, borderRadius: 7, overflow: 'hidden', backgroundColor: '#222222' }}>
+              <View style={{ flex: a / total, backgroundColor: '#EC4899' }} />
+              <View style={{ flex: b / total, backgroundColor: '#3B82F6' }} />
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }}>
+              <Text style={[white, { fontSize: 20, fontWeight: '800' }]}>{a}</Text>
+              <Text style={[white, { fontSize: 20, fontWeight: '800' }]}>{b}</Text>
+            </View>
+            {finished ? (
+              <Text style={[white, { textAlign: 'center', fontSize: 20, marginTop: 8 }]}>
+                {a === b ? 'Égalité 🤝' : '🏆 Gagnant : @' + (a > b ? cur.a : cur.b).username}
+              </Text>
+            ) : (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 8 }}>
+                {isPlayer ? 'Tu participes à ce duel' : 'Touche ❤️ pour soutenir ta vidéo (60 max)'}
+              </Text>
+            )}
+          </View>
+        </View>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={close}>
+      <View style={dark}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+          <Text style={[white, { flex: 1, fontSize: 22, fontWeight: '800' }]}>⚔️ Battle</Text>
+          <TouchableOpacity onPress={close}>
+            <Text style={[white, { fontSize: 24 }]}>✕</Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16 }}>
+          <Text style={[white, { fontWeight: '700', marginBottom: 8 }]}>Défier un utilisateur</Text>
+          <View style={{ flexDirection: 'row', marginBottom: 24 }}>
+            <TextInput
+              style={{ flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, color: '#FFFFFF', backgroundColor: '#1C1C1E' }}
+              placeholder="@pseudo"
+              placeholderTextColor="#888888"
+              autoCapitalize="none"
+              value={nameInput}
+              onChangeText={setNameInput}
+            />
+            <TouchableOpacity onPress={challenge} style={[button('#A855F7'), { marginLeft: 8, justifyContent: 'center' }]}>
+              <Text style={[white, { fontWeight: '700' }]}>Défier</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={[white, { fontWeight: '700', marginBottom: 8 }]}>Invitations reçues</Text>
+          {invites.length === 0 ? <Text style={{ color: '#888888', marginBottom: 24 }}>Aucune invitation</Text> : null}
+          {invites.map((b) => (
+            <View key={b.id} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+              <Text style={[white, { flex: 1 }]}>⚔️ @{names[b.challenger_id] || '...'} te défie</Text>
+              <TouchableOpacity onPress={() => openBattle(b.id)} style={button('#16A34A')}>
+                <Text style={[white, { fontWeight: '700' }]}>Accepter</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => decline(b)} style={[button('#333333'), { marginLeft: 8 }]}>
+                <Text style={white}>Refuser</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+
+          <Text style={[white, { fontWeight: '700', marginTop: 12, marginBottom: 8 }]}>Duels en cours</Text>
+          {running.length === 0 ? <Text style={{ color: '#888888' }}>Aucun duel pour le moment</Text> : null}
+          {running.map((b) => (
+            <TouchableOpacity key={b.id} onPress={() => openBattle(b.id)}
+              style={{ padding: 14, borderRadius: 14, backgroundColor: '#1C1C1E', marginBottom: 8 }}>
+              <Text style={white}>
+                @{names[b.challenger_id] || '...'}  ⚔️  @{names[b.opponent_id] || '...'}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+    </Modal>
   );
 }
 
@@ -2619,6 +2967,9 @@ function AppContent() {
         <View style={styles.headerIcons}>
           <TouchableOpacity onPress={() => setActiveTab('Follow')}>
             <Ionicons name="search-outline" size={26} color="#FFFFFF" />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => battleControl.hub && battleControl.hub()}>
+            <Ionicons name="flash-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
           <NotesBell myId={myId} ensureToken={ensureToken} openChat={openChat} />
           <TouchableOpacity
@@ -3792,6 +4143,8 @@ function AppContent() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      <BattleLayer myId={myId} ensureToken={ensureToken} />
 
       <CallLayer myId={myId} peer={chatWith} ensureToken={ensureToken} getToken={getLiveToken} />
 
