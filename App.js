@@ -2968,8 +2968,8 @@ function AppContent() {
           <TouchableOpacity onPress={() => setActiveTab('Follow')}>
             <Ionicons name="search-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => battleControl.hub && battleControl.hub()}>
-            <Ionicons name="flash-outline" size={26} color="#FFFFFF" />
+          <TouchableOpacity onPress={() => openHub('ads')}>
+            <Ionicons name="megaphone-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
           <NotesBell myId={myId} ensureToken={ensureToken} openChat={openChat} />
           <TouchableOpacity
@@ -3118,7 +3118,7 @@ function AppContent() {
             ['radio', 'LIVE', () => setActiveTab('Live'), '#FF2D55'],
             ['chatbubbles-outline', 'CHAT', () => setActiveTab('Chat'), '#7DD3FC'],
             ['people-outline', 'ROOMS', () => openHub('rooms'), '#86EFAC'],
-            ['megaphone-outline', 'ADS', () => openHub('ads'), '#FCD34D'],
+            ['flash', 'BATTLE', () => battleControl.hub && battleControl.hub(), '#F472B6'],
             ['trophy-outline', 'REWARDS', () => openHub('rewards'), '#FBBF24'],
           ].map(([icon, label, fn, color]) => (
             <TouchableOpacity key={label} style={styles.glassBtn} onPress={fn}>
