@@ -19,8 +19,9 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { useVideoPlayer, VideoView } from 'expo-video';
-import { Animated, Pressable } from 'react-native';
+import { useVideoPlayer, VideoView, createVideoPlayer } from 'expo-video';
+import { Vibration } from 'react-native';
+import { Animated, Pressable, Switch, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LiveKitAll from '@livekit/react-native';
 import {
@@ -1371,6 +1372,31 @@ function CallLayer({ myId, peer, ensureToken, getToken }) {
     return () => clearInterval(timer);
   }, [myId, callId]);
 
+  // ring tone and vibration while the phone is ringing (app open)
+  const ringing = !!call && call.row.status === 'ringing';
+  const incomingNow = ringing && call.row.callee_id === myId;
+  useEffect(() => {
+    if (!ringing) return;
+    let player = null;
+    try {
+      player = createVideoPlayer(require('./assets/ring.wav'));
+      player.loop = true;
+      player.volume = incomingNow ? 1 : 0.4;
+      player.play();
+    } catch (e) {
+      // no sound available
+    }
+    if (incomingNow) Vibration.vibrate([0, 700, 500], true);
+    return () => {
+      Vibration.cancel();
+      try {
+        player && player.release();
+      } catch (e) {
+        // already released
+      }
+    };
+  }, [ringing, incomingNow]);
+
   if (!call) return null;
   const incoming = call.row.callee_id === myId && call.row.status === 'ringing';
   const round = (color) => ({
@@ -1888,6 +1914,418 @@ function BattleLayer({ myId, ensureToken }) {
   );
 }
 
+// ---------- helpers for database calls ----------
+async function dbCall(ensureToken, path, options) {
+  if (!(await ensureToken())) throw new Error('Connecte-toi d’abord');
+  const res = await api(path, options);
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error((data && (data.message || data.error)) || 'HTTP ' + res.status);
+  return data;
+}
+const dbRpc = (ensureToken, name, body) =>
+  dbCall(ensureToken, 'rpc/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
+
+// deletes a video (own video or admin) and its file in the storage
+async function removeVideo(video, admin, ensureToken) {
+  const numeric = Number(String(video.id).replace(/^r/, ''));
+  const url = await dbRpc(
+    ensureToken,
+    admin ? 'admin_delete_video' : 'delete_my_video',
+    admin ? { p_video: numeric, p_reason: 'admin' } : { p_video: numeric }
+  );
+  const marker = '/object/public/videos/';
+  const at = url ? String(url).indexOf(marker) : -1;
+  if (at >= 0) {
+    const token = await ensureToken();
+    await fetch(SUPABASE_URL + '/storage/v1/object/videos/' + String(url).slice(at + marker.length), {
+      method: 'DELETE',
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + token },
+    }).catch(() => {});
+  }
+}
+
+const authPut = async (token, body) => {
+  const res = await fetch(SUPABASE_URL + '/auth/v1/user', {
+    method: 'PUT',
+    headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify(body),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.msg || d.message || d.error_description || 'Erreur');
+};
+
+const NOTE_TYPES = [
+  ['message', '💬 Messages'],
+  ['call', '📞 Appels'],
+  ['like', '❤️ J’aime'],
+  ['reaction', '😍 Réactions'],
+  ['comment', '🗨️ Commentaires'],
+  ['follow', '👤 Nouveaux abonnés'],
+  ['battle', '⚔️ Battle'],
+];
+const LEGAL_URL = 'https://boubasaadi03-hash.github.io/VYRA/';
+
+// ---------- settings ----------
+function SettingsLayer({ open, onClose, lang, changeLang, blocked, people, unblockUser, logout,
+  myId, myName, ensureToken, isAdmin, openAdmin, mine }) {
+  const [muted, setMuted] = useState([]);
+  const [name, setName] = useState('');
+  const [pwd, setPwd] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open || !myId) return;
+    setName(myName);
+    setPwd('');
+    dbCall(ensureToken, 'notification_prefs?select=muted&user_id=eq.' + myId)
+      .then((rows) => setMuted(rows && rows[0] ? rows[0].muted || [] : []))
+      .catch(() => {});
+  }, [open, myId]);
+
+  const toggle = async (type, on) => {
+    const next = on ? muted.filter((x) => x !== type) : [...muted, type];
+    setMuted(next);
+    try {
+      await dbCall(ensureToken, 'notification_prefs?on_conflict=user_id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({ user_id: myId, muted: next }),
+      });
+    } catch (e) {
+      Alert.alert('Paramètres', e.message);
+    }
+  };
+
+  const saveName = async () => {
+    const value = name.trim();
+    if (value.length < 3 || value.length > 30) {
+      Alert.alert('Nom', 'Entre 3 et 30 caractères.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await dbCall(ensureToken, 'profiles?id=eq.' + myId, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ username: value }),
+      });
+      await authPut(await ensureToken(), { data: { username: value } });
+      Alert.alert('Nom modifié', 'Redémarre VYRA pour tout mettre à jour.');
+    } catch (e) {
+      Alert.alert('Nom', e.message);
+    }
+    setBusy(false);
+  };
+
+  const savePassword = async () => {
+    if (pwd.length < 6) {
+      Alert.alert('Mot de passe', '6 caractères minimum.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await authPut(await ensureToken(), { password: pwd });
+      setPwd('');
+      Alert.alert('Mot de passe', 'Mot de passe modifié.');
+    } catch (e) {
+      Alert.alert('Mot de passe', e.message);
+    }
+    setBusy(false);
+  };
+
+  const wipe = async () => {
+    setBusy(true);
+    try {
+      for (const v of mine) {
+        try {
+          await removeVideo(v, false, ensureToken);
+        } catch (e) {
+          // the server removes the rest
+        }
+      }
+      await dbRpc(ensureToken, 'delete_my_account');
+      onClose();
+      logout();
+    } catch (e) {
+      Alert.alert('Suppression', e.message);
+    }
+    setBusy(false);
+  };
+
+  const deleteAccount = () =>
+    Alert.alert('Supprimer mon compte', 'Tes vidéos, messages et données seront supprimés définitivement.', [
+      { text: 'Annuler', style: 'cancel' },
+      {
+        text: 'Continuer',
+        style: 'destructive',
+        onPress: () =>
+          Alert.alert('Dernière confirmation', 'Cette action est irréversible.', [
+            { text: 'Annuler', style: 'cancel' },
+            { text: 'Supprimer définitivement', style: 'destructive', onPress: wipe },
+          ]),
+      },
+    ]);
+
+  const white = { color: '#FFFFFF' };
+  const title = { color: '#A855F7', fontWeight: '800', marginTop: 28, marginBottom: 10 };
+  const row = { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 };
+  const input = { height: 44, borderRadius: 12, paddingHorizontal: 14, color: '#FFFFFF', backgroundColor: '#1C1C1E', flex: 1 };
+  const pill = (color) => ({ backgroundColor: color, borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14, marginLeft: 8 });
+
+  return (
+    <Modal visible={open} animationType="slide" onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: '#080808', paddingTop: 44 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+          <Text style={[white, { flex: 1, fontSize: 22, fontWeight: '800' }]}>⚙️ Paramètres</Text>
+          <TouchableOpacity onPress={onClose}>
+            <Text style={[white, { fontSize: 24 }]}>✕</Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+          <Text style={[title, { marginTop: 0 }]}>COMPTE</Text>
+          <View style={row}>
+            <TextInput style={input} value={name} onChangeText={setName} placeholder="Nom d’utilisateur"
+              placeholderTextColor="#777777" autoCapitalize="none" />
+            <TouchableOpacity style={pill('#A855F7')} onPress={saveName} disabled={busy}>
+              <Text style={[white, { fontWeight: '700' }]}>OK</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={row}>
+            <TextInput style={input} value={pwd} onChangeText={setPwd} placeholder="Nouveau mot de passe"
+              placeholderTextColor="#777777" secureTextEntry autoCapitalize="none" />
+            <TouchableOpacity style={pill('#A855F7')} onPress={savePassword} disabled={busy}>
+              <Text style={[white, { fontWeight: '700' }]}>OK</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={title}>NOTIFICATIONS</Text>
+          {NOTE_TYPES.map(([type, label]) => (
+            <View key={type} style={row}>
+              <Text style={[white, { flex: 1 }]}>{label}</Text>
+              <Switch value={!muted.includes(type)} onValueChange={(on) => toggle(type, on)}
+                trackColor={{ true: '#A855F7', false: '#3A3A3C' }} thumbColor="#FFFFFF" />
+            </View>
+          ))}
+
+          <Text style={title}>CONFIDENTIALITÉ</Text>
+          {Object.keys(blocked).filter((k) => blocked[k]).length === 0 ? (
+            <Text style={{ color: '#888888' }}>Aucun utilisateur bloqué</Text>
+          ) : (
+            Object.keys(blocked).filter((k) => blocked[k]).map((bid) => {
+              const pe = people.find((x) => x.id === bid);
+              return (
+                <View key={bid} style={row}>
+                  <Text style={[white, { flex: 1 }]}>@{pe ? pe.username : bid.slice(0, 8)}</Text>
+                  <TouchableOpacity style={pill('#333333')} onPress={() => unblockUser(bid)}>
+                    <Text style={white}>Débloquer</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })
+          )}
+
+          <Text style={title}>LANGUE</Text>
+          <View style={{ flexDirection: 'row' }}>
+            {[['fr', 'Français'], ['ar', 'العربية'], ['en', 'English']].map(([code, label]) => (
+              <TouchableOpacity key={code} onPress={() => changeLang(code)}
+                style={[pill(lang === code ? '#A855F7' : '#1C1C1E'), { marginLeft: 0, marginRight: 8 }]}>
+                <Text style={white}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <Text style={title}>À PROPOS</Text>
+          <Text style={{ color: '#888888', marginBottom: 8 }}>VYRA · Global Video Social Platform</Text>
+          <TouchableOpacity onPress={() => Linking.openURL(LEGAL_URL + 'terms.html')} style={row}>
+            <Text style={white}>📄 Conditions d’utilisation</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => Linking.openURL(LEGAL_URL + 'privacy.html')} style={row}>
+            <Text style={white}>🔒 Politique de confidentialité</Text>
+          </TouchableOpacity>
+
+          {isAdmin ? (
+            <>
+              <Text style={title}>ADMINISTRATION</Text>
+              <TouchableOpacity onPress={openAdmin} style={[pill('#7C3AED'), { marginLeft: 0, alignSelf: 'flex-start' }]}>
+                <Text style={[white, { fontWeight: '700' }]}>🛡️ Ouvrir la page admin</Text>
+              </TouchableOpacity>
+            </>
+          ) : null}
+
+          <Text style={title}>SESSION</Text>
+          <TouchableOpacity onPress={logout} style={[pill('#333333'), { marginLeft: 0, alignSelf: 'flex-start' }]}>
+            <Text style={white}>Se déconnecter</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={deleteAccount} disabled={busy}
+            style={[pill('#7F1D1D'), { marginLeft: 0, alignSelf: 'flex-start', marginTop: 12 }]}>
+            <Text style={[white, { fontWeight: '700' }]}>🗑 Supprimer mon compte</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
+// ---------- admin page ----------
+function AdminLayer({ open, onClose, ensureToken }) {
+  const [tab, setTab] = useState('stats');
+  const [stats, setStats] = useState(null);
+  const [reports, setReports] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [search, setSearch] = useState('');
+  const fail = (e) => Alert.alert('Admin', e.message);
+
+  const load = async (which, q) => {
+    try {
+      if (which === 'stats') setStats(await dbRpc(ensureToken, 'admin_stats'));
+      if (which === 'reports') {
+        setReports((await dbCall(ensureToken, 'reports?select=*&status=eq.open&order=created_at.desc&limit=30')) || []);
+      }
+      if (which === 'users') {
+        setUsers((await dbRpc(ensureToken, 'admin_list_users', { p_search: q || '', p_limit: 50 })) || []);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  };
+  useEffect(() => {
+    if (open) load(tab, search);
+  }, [open, tab]);
+
+  const resolve = async (r, status) => {
+    try {
+      await dbRpc(ensureToken, 'admin_resolve_report', { p_report: r.id, p_status: status, p_note: '' });
+      load('reports');
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const ask = (text, fn) =>
+    Alert.alert('Confirmer', text, [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Oui', style: 'destructive', onPress: fn },
+    ]);
+  const removeReported = (r) =>
+    ask('Supprimer cette vidéo définitivement ?', async () => {
+      try {
+        await removeVideo({ id: r.target_id }, true, ensureToken);
+        await resolve(r, 'actioned');
+      } catch (e) {
+        fail(e);
+      }
+    });
+  const setBan = (id, banned) =>
+    ask(banned ? 'Bannir cet utilisateur ?' : 'Lever le bannissement ?', async () => {
+      try {
+        await dbRpc(ensureToken, 'admin_set_ban', { p_user: id, p_banned: banned, p_reason: 'admin' });
+        load('users', search);
+      } catch (e) {
+        fail(e);
+      }
+    });
+
+  const white = { color: '#FFFFFF' };
+  const small = (color) => ({ backgroundColor: color, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 12, marginRight: 8, marginTop: 8 });
+  const LABELS = {
+    users: 'Utilisateurs', users_7d: 'Nouveaux (7 j)', banned: 'Bannis', videos: 'Vidéos',
+    videos_7d: 'Vidéos (7 j)', hidden_videos: 'Vidéos masquées', comments: 'Commentaires',
+    likes: 'J’aime', open_reports: 'Signalements ouverts',
+  };
+
+  return (
+    <Modal visible={open} animationType="slide" onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: '#080808', paddingTop: 44 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+          <Text style={[white, { flex: 1, fontSize: 22, fontWeight: '800' }]}>🛡️ Administration</Text>
+          <TouchableOpacity onPress={onClose}>
+            <Text style={[white, { fontSize: 24 }]}>✕</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={{ flexDirection: 'row', paddingHorizontal: 12 }}>
+          {[['stats', 'Stats'], ['reports', 'Signalements'], ['users', 'Utilisateurs']].map(([key, label]) => (
+            <TouchableOpacity key={key} onPress={() => setTab(key)}
+              style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 16, marginRight: 8,
+                backgroundColor: tab === key ? '#A855F7' : '#1C1C1E' }}>
+              <Text style={white}>{label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+          {tab === 'stats' && stats
+            ? Object.keys(LABELS).map((k) => (
+                <View key={k} style={{ flexDirection: 'row', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#1C1C1E' }}>
+                  <Text style={[white, { flex: 1 }]}>{LABELS[k]}</Text>
+                  <Text style={[white, { fontWeight: '800' }]}>{String(stats[k] != null ? stats[k] : '-')}</Text>
+                </View>
+              ))
+            : null}
+
+          {tab === 'reports' ? (
+            reports.length === 0 ? (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 40 }}>Aucun signalement ouvert 🎉</Text>
+            ) : (
+              reports.map((r) => (
+                <View key={r.id} style={{ padding: 12, borderRadius: 14, backgroundColor: '#1C1C1E', marginBottom: 10 }}>
+                  <Text style={[white, { fontWeight: '700' }]}>
+                    {r.target_type} · {String(r.target_id).slice(0, 12)}
+                  </Text>
+                  <Text style={{ color: '#CCCCCC', marginTop: 4 }}>{r.reason}</Text>
+                  {r.details ? <Text style={{ color: '#888888', marginTop: 4 }}>{r.details}</Text> : null}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+                    {r.target_type === 'video' ? (
+                      <TouchableOpacity style={small('#B91C1C')} onPress={() => removeReported(r)}>
+                        <Text style={white}>Supprimer la vidéo</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {r.target_type === 'user' ? (
+                      <TouchableOpacity style={small('#B91C1C')} onPress={() => setBan(r.target_id, true)}>
+                        <Text style={white}>Bannir</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    <TouchableOpacity style={small('#166534')} onPress={() => resolve(r, 'actioned')}>
+                      <Text style={white}>Traité</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={small('#333333')} onPress={() => resolve(r, 'dismissed')}>
+                      <Text style={white}>Ignorer</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ))
+            )
+          ) : null}
+
+          {tab === 'users' ? (
+            <>
+              <View style={{ flexDirection: 'row', marginBottom: 12 }}>
+                <TextInput style={{ flex: 1, height: 44, borderRadius: 12, paddingHorizontal: 14, color: '#FFFFFF', backgroundColor: '#1C1C1E' }}
+                  placeholder="Rechercher un pseudo" placeholderTextColor="#777777" autoCapitalize="none"
+                  value={search} onChangeText={setSearch} onSubmitEditing={() => load('users', search)} />
+                <TouchableOpacity style={small('#A855F7')} onPress={() => load('users', search)}>
+                  <Text style={white}>OK</Text>
+                </TouchableOpacity>
+              </View>
+              {users.map((u) => (
+                <View key={u.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#1C1C1E' }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={white}>@{u.username}{u.user_is_admin ? ' 🛡️' : ''}{u.banned ? ' 🚫' : ''}</Text>
+                    <Text style={{ color: '#888888' }}>{u.video_count} vidéo(s)</Text>
+                  </View>
+                  {!u.user_is_admin ? (
+                    <TouchableOpacity style={small(u.banned ? '#166534' : '#B91C1C')} onPress={() => setBan(u.id, !u.banned)}>
+                      <Text style={white}>{u.banned ? 'Débannir' : 'Bannir'}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ))}
+            </>
+          ) : null}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState('Home');
   const [activeFeed, setActiveFeed] = useState('forYou');
@@ -1956,6 +2394,19 @@ function AppContent() {
   const me = session ? session.user : null;
   const myId = me ? me.id : null;
   const myName = (me && me.user_metadata && me.user_metadata.username) || 'user';
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+
+  useEffect(() => {
+    if (!myId) {
+      setIsAdmin(false);
+      return;
+    }
+    dbRpc(ensureToken, 'is_admin')
+      .then((ok) => setIsAdmin(ok === true))
+      .catch(() => setIsAdmin(false));
+  }, [myId]);
 
   const saveSession = async (sess) => {
     currentToken = sess.access_token;
@@ -2751,6 +3202,28 @@ function AppContent() {
     } catch (e) {
       // will resync later
     }
+  };
+
+  const confirmDelete = (video, admin) => {
+    Alert.alert(
+      admin ? 'Supprimer (admin)' : 'Supprimer ma vidéo',
+      'Cette vidéo sera supprimée définitivement, avec ses commentaires et ses J’aime.',
+      [
+        { text: 'Annuler', style: 'cancel' },
+        {
+          text: 'Supprimer',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await removeVideo(video, admin, ensureToken);
+              setRemote((r) => r.filter((v) => v.id !== video.id));
+            } catch (e) {
+              Alert.alert('Erreur', e.message);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const openReport = (type, id) => {
@@ -3814,53 +4287,30 @@ function AppContent() {
               </View>
 
               <Text style={{ color: 'white', marginTop: 30 }}>{t('myVideos')}</Text>
-              <Text style={{ color: '#999999', marginTop: 10 }}>
-                {remote.length > 0 ? t('videosInFeed') : t('videosWillAppear')}
-              </Text>
-
-              <Text style={{ color: 'white', marginTop: 30 }}>{t('blockedList')}</Text>
-              {Object.keys(blocked).filter((k) => blocked[k]).length === 0 ? (
-                <Text style={{ color: '#999999', marginTop: 10 }}>{t('noBlocked')}</Text>
+              {remote.filter((v) => v.user_id === myId).length === 0 ? (
+                <Text style={{ color: '#999999', marginTop: 10 }}>{t('videosWillAppear')}</Text>
               ) : (
-                Object.keys(blocked)
-                  .filter((k) => blocked[k])
-                  .map((bid) => {
-                    const pe = people.find((x) => x.id === bid);
-                    return (
-                      <View key={bid} style={[styles.creatorRow, { alignSelf: 'stretch' }]}>
-                        <Text style={styles.creatorName}>
-                          @{pe ? pe.username : bid.slice(0, 8)}
-                        </Text>
-                        <TouchableOpacity
-                          style={styles.followPill}
-                          onPress={() => unblockUser(bid)}
-                        >
-                          <Text style={styles.followPillText}>{t('unblock')}</Text>
-                        </TouchableOpacity>
-                      </View>
-                    );
-                  })
+                remote
+                  .filter((v) => v.user_id === myId)
+                  .map((v) => (
+                    <View key={v.id} style={[styles.creatorRow, { alignSelf: 'stretch' }]}>
+                      <Text style={styles.creatorName} numberOfLines={1}>
+                        🎬 {v.description || v.id}
+                      </Text>
+                      <TouchableOpacity style={styles.followPill} onPress={() => confirmDelete(v, false)}>
+                        <Text style={styles.followPillText}>🗑</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))
               )}
 
-              <Text style={{ color: 'white', marginTop: 30 }}>{t('language')}</Text>
-              <View style={styles.langRow}>
-                {[
-                  ['fr', 'Français'],
-                  ['ar', 'العربية'],
-                  ['en', 'English'],
-                ].map(([code, label]) => (
-                  <TouchableOpacity
-                    key={code}
-                    style={[styles.langBtn, lang === code && styles.langBtnActive]}
-                    onPress={() => changeLang(code)}
-                  >
-                    <Text style={styles.langText}>{label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <TouchableOpacity style={styles.logoutBtn} onPress={logout}>
-                <Text style={styles.logoutText}>{t('logout')}</Text>
+              <TouchableOpacity
+                style={[styles.logoutBtn, { marginTop: 30 }]}
+                onPress={() => setSettingsOpen(true)}
+              >
+                <Text style={styles.logoutText}>
+                  ⚙️ {lang === 'ar' ? 'الإعدادات' : lang === 'en' ? 'Settings' : 'Paramètres'}
+                </Text>
               </TouchableOpacity>
             </View>
           )}
@@ -4146,6 +4596,27 @@ function AppContent() {
 
       <BattleLayer myId={myId} ensureToken={ensureToken} />
 
+      <SettingsLayer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        lang={lang}
+        changeLang={changeLang}
+        blocked={blocked}
+        people={people}
+        unblockUser={unblockUser}
+        logout={logout}
+        myId={myId}
+        myName={myName}
+        ensureToken={ensureToken}
+        isAdmin={isAdmin}
+        openAdmin={() => {
+          setSettingsOpen(false);
+          setAdminOpen(true);
+        }}
+        mine={remote.filter((v) => v.user_id === myId)}
+      />
+      <AdminLayer open={adminOpen} onClose={() => setAdminOpen(false)} ensureToken={ensureToken} />
+
       <CallLayer myId={myId} peer={chatWith} ensureToken={ensureToken} getToken={getLiveToken} />
 
       <Modal
@@ -4270,6 +4741,30 @@ function AppContent() {
                 onPress={() => blockUser(menuVideo.user_id, menuVideo.user)}
               >
                 <Text style={styles.menuText}>{t('blockUser')}</Text>
+              </TouchableOpacity>
+            ) : null}
+            {menuVideo && String(menuVideo.id).startsWith('r') && menuVideo.user_id === myId ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const v = menuVideo;
+                  setMenuVideo(null);
+                  confirmDelete(v, false);
+                }}
+              >
+                <Text style={[styles.menuText, { color: '#EF4444' }]}>🗑 Supprimer ma vidéo</Text>
+              </TouchableOpacity>
+            ) : null}
+            {menuVideo && String(menuVideo.id).startsWith('r') && isAdmin && menuVideo.user_id !== myId ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const v = menuVideo;
+                  setMenuVideo(null);
+                  confirmDelete(v, true);
+                }}
+              >
+                <Text style={[styles.menuText, { color: '#EF4444' }]}>🛡️ Supprimer (admin)</Text>
               </TouchableOpacity>
             ) : null}
             <TouchableOpacity style={styles.menuItem} onPress={() => setMenuVideo(null)}>
