@@ -21,6 +21,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import * as ImagePicker from 'expo-image-picker';
 import { useVideoPlayer, VideoView, createVideoPlayer } from 'expo-video';
 import { Vibration } from 'react-native';
+import * as Notifications from 'expo-notifications';
 import { Animated, Pressable, Switch, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LiveKitAll from '@livekit/react-native';
@@ -2326,6 +2327,60 @@ function AdminLayer({ open, onClose, ensureToken }) {
   );
 }
 
+// ---------- push notifications (app closed) ----------
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: false,
+    shouldShowList: false,
+    shouldPlaySound: false,
+    shouldSetBadge: false,
+  }),
+});
+
+const pushControl = { clear: null };
+
+function PushSetup({ myId, ensureToken }) {
+  const saved = useRef(null);
+
+  useEffect(() => {
+    pushControl.clear = async () => {
+      const token = saved.current;
+      saved.current = null;
+      if (token) await dbRpc(ensureToken, 'unregister_device', { p_token: token });
+    };
+    if (Platform.OS !== 'android' || !myId) return;
+    let sub = null;
+    const register = async (token) => {
+      saved.current = token;
+      await dbRpc(ensureToken, 'register_device', { p_token: token });
+    };
+    (async () => {
+      await Notifications.setNotificationChannelAsync('calls', {
+        name: 'Appels',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: 'ring.wav',
+        vibrationPattern: [0, 600, 400, 600],
+        enableVibrate: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
+      await Notifications.setNotificationChannelAsync('default', {
+        name: 'Notifications',
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+      const perm = await Notifications.requestPermissionsAsync();
+      if (!perm.granted) return;
+      const t = await Notifications.getDevicePushTokenAsync();
+      await register(String(t.data));
+      sub = Notifications.addPushTokenListener((n) => register(String(n.data)).catch(() => {}));
+    })().catch(() => {});
+    return () => {
+      if (sub) sub.remove();
+    };
+  }, [myId]);
+
+  return null;
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState('Home');
   const [activeFeed, setActiveFeed] = useState('forYou');
@@ -2419,6 +2474,11 @@ function AppContent() {
   };
 
   const logout = async () => {
+    try {
+      if (pushControl.clear) await pushControl.clear();
+    } catch (e) {
+      // ignore
+    }
     try {
       if (currentToken) await authFetch('/logout', null, currentToken);
     } catch (e) {
@@ -4594,6 +4654,7 @@ function AppContent() {
         </KeyboardAvoidingView>
       </Modal>
 
+      <PushSetup myId={myId} ensureToken={ensureToken} />
       <BattleLayer myId={myId} ensureToken={ensureToken} />
 
       <SettingsLayer

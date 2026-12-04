@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "699968757932",
+    "project_id": "vyra-6256f",
+    "storage_bucket": "vyra-6256f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:699968757932:android:986a407224349b2dc57f09",
+        "android_client_info": {
+          "package_name": "com.saadi.vyra"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDu6id-sy-iQE_CIX2A42u258Z4k4oJXCU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
