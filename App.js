@@ -19,8 +19,12 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { useVideoPlayer, VideoView } from 'expo-video';
+import { useVideoPlayer, VideoView, createVideoPlayer } from 'expo-video';
+import { Vibration } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import { Animated, Pressable, Switch, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as LiveKitAll from '@livekit/react-native';
 import {
   registerGlobals,
   LiveKitRoom,
@@ -30,9 +34,11 @@ import {
   AudioSession,
 } from '@livekit/react-native';
 import { Track } from 'livekit-client';
+import { requireOptionalNativeModule } from 'expo';
 
 registerGlobals();
 import { LinearGradient } from 'expo-linear-gradient';
+import { Ionicons } from '@expo/vector-icons';
 
 const SUPABASE_URL = 'https://izaovotpdkfabizdzpew.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_pZGo3ceCADgIYO_NF85Ujw_exlkdErd';
@@ -553,6 +559,8 @@ const ROOM_KINDS = {
   roomPrivate: 'private',
 };
 
+const NAV_ICONS = { Home: 'home', Follow: 'compass', Ranking: 'trophy', Profile: 'person' };
+
 const NAV = [
   ['Home', '🏠', 'navHome'],
   ['Follow', '🧭', 'navDiscover'],
@@ -587,7 +595,146 @@ function StageView({ mirror }) {
   );
 }
 
-function LiveStage({ serverUrl, token, publish }) {
+const VyraFilters = requireOptionalNativeModule('VyraFilters');
+
+const VYRA_EFFECTS = ['🕶️', '💖', '👑', '🐱'];
+// mirrors the native filter index
+let vyraIndex = -1;
+
+function selectEffect(target) {
+  VyraFilters.setEnabled(false);
+  if (target < 0) return;
+  do {
+    VyraFilters.setEnabled(false);
+    VyraFilters.setEnabled(true);
+    vyraIndex = (vyraIndex + 1) % VYRA_EFFECTS.length;
+  } while (vyraIndex !== target);
+}
+
+function GlassesButton() {
+  const tracks = useTracks([Track.Source.Camera]);
+  const ref = tracks.find((tr) => isTrackReference(tr) && tr.participant.isLocal);
+  const media = ref?.publication?.track?.mediaStreamTrack;
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState(-1);
+  const [beauty, setBeauty] = useState(false);
+
+  useEffect(() => () => VyraFilters?.setBeauty(false), []);
+
+  useEffect(() => {
+    if (!VyraFilters || !media) return;
+    try {
+      VyraFilters.register();
+      media._setVideoEffects(['vyraGlasses']);
+    } catch (e) {
+      console.warn('filter', e);
+    }
+  }, [media]);
+
+  useEffect(() => () => VyraFilters?.setEnabled(false), []);
+
+  if (!VyraFilters || !media) return null;
+
+  const choose = (index) => {
+    selectEffect(index);
+    setSelected(index);
+  };
+  const circle = (active) => ({
+    width: 42, height: 42, borderRadius: 21, marginHorizontal: 3,
+    alignItems: 'center', justifyContent: 'center',
+    backgroundColor: active ? '#A855F7' : 'rgba(0,0,0,0.55)',
+    borderWidth: active ? 3 : 1, borderColor: '#FFFFFF',
+  });
+
+  if (!open) {
+    return (
+      <TouchableOpacity onPress={() => setOpen(true)}
+        style={[circle(selected >= 0 || beauty), { position: 'absolute', right: 12, bottom: 150 }]}>
+        <Text style={{ fontSize: 24 }}>✨</Text>
+      </TouchableOpacity>
+    );
+  }
+  return (
+    <View style={{ position: 'absolute', left: 0, right: 0, bottom: 150,
+      flexDirection: 'row', justifyContent: 'center' }}>
+      <TouchableOpacity
+        onPress={() => {
+          VyraFilters.setBeauty(!beauty);
+          setBeauty(!beauty);
+        }}
+        style={circle(beauty)}
+      >
+        <Text style={{ fontSize: 22 }}>💄</Text>
+      </TouchableOpacity>
+      {['🚫', ...VYRA_EFFECTS].map((icon, i) => (
+        <TouchableOpacity key={icon} onPress={() => choose(i - 1)} style={circle(selected === i - 1)}>
+          <Text style={{ fontSize: 24 }}>{icon}</Text>
+        </TouchableOpacity>
+      ))}
+      <TouchableOpacity onPress={() => setOpen(false)} style={circle(false)}>
+        <Text style={{ fontSize: 20, color: '#FFFFFF' }}>✕</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+const useLiveParticipants = LiveKitAll.useParticipants;
+
+function ViewerCount({ top }) {
+  const list = useLiveParticipants ? useLiveParticipants() : [];
+  const viewers = Math.max(list.length - 1, 0);
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', left: 14, top }}>
+      <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>👁 {viewers}</Text>
+    </View>
+  );
+}
+
+// hearts floating up on the live screen
+const heartControl = { fire: null };
+
+function HeartRain() {
+  const [hearts, setHearts] = useState([]);
+  const counter = useRef(0);
+
+  useEffect(() => {
+    heartControl.fire = () => {
+      const id = counter.current++;
+      const progress = new Animated.Value(0);
+      const x = Math.random() * 50 - 25;
+      setHearts((list) => [...list.slice(-14), { id, progress, x }]);
+      Animated.timing(progress, { toValue: 1, duration: 1800, useNativeDriver: true }).start(() =>
+        setHearts((list) => list.filter((h) => h.id !== id))
+      );
+    };
+    return () => {
+      heartControl.fire = null;
+    };
+  }, []);
+
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', right: 14, bottom: 0, width: 80, height: 320 }}>
+      {hearts.map((h) => (
+        <Animated.Text
+          key={h.id}
+          style={{
+            position: 'absolute', right: 20, bottom: 0, fontSize: 30,
+            opacity: h.progress.interpolate({ inputRange: [0, 0.7, 1], outputRange: [1, 1, 0] }),
+            transform: [
+              { translateY: h.progress.interpolate({ inputRange: [0, 1], outputRange: [0, -300] }) },
+              { translateX: h.progress.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0, h.x, -h.x] }) },
+              { scale: h.progress.interpolate({ inputRange: [0, 0.15, 1], outputRange: [0.3, 1.1, 1] }) },
+            ],
+          }}
+        >
+          ❤️
+        </Animated.Text>
+      ))}
+    </View>
+  );
+}
+
+function LiveStage({ serverUrl, token, publish, topOffset }) {
   useEffect(() => {
     (async () => {
       try {
@@ -615,6 +762,8 @@ function LiveStage({ serverUrl, token, publish }) {
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
       <StageView mirror={publish} />
+      <ViewerCount top={topOffset || 60} />
+      {publish ? <GlassesButton /> : null}
     </LiveKitRoom>
   );
 }
@@ -690,10 +839,72 @@ function RoomStage({ serverUrl, token, kind, mic, cam }) {
   );
 }
 
-function VideoPlayer({ url, active }) {
-  const player = useVideoPlayer(url, (p) => {
+// one tap: pause or resume, two quick taps: like
+function TapVideo({ url, active, onDoubleTap }) {
+  const [paused, setPaused] = useState(false);
+  const [heart, setHeart] = useState(false);
+  const scale = useRef(new Animated.Value(0)).current;
+  const timer = useRef(null);
+
+  useEffect(() => {
+    if (!active) {
+      clearTimeout(timer.current);
+      timer.current = null;
+      setPaused(false);
+    }
+  }, [active]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const press = () => {
+    if (!timer.current) {
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        setPaused((p) => !p);
+      }, 260);
+      return;
+    }
+    clearTimeout(timer.current);
+    timer.current = null;
+    onDoubleTap();
+    setHeart(true);
+    scale.setValue(0.3);
+    Animated.sequence([
+      Animated.spring(scale, { toValue: 1, friction: 4, useNativeDriver: true }),
+      Animated.delay(250),
+      Animated.timing(scale, { toValue: 0, duration: 200, useNativeDriver: true }),
+    ]).start(({ finished }) => {
+      if (finished) setHeart(false);
+    });
+  };
+
+  const center = [StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }];
+  return (
+    <>
+      <VideoPlayer url={url} active={active && !paused} />
+      <Pressable style={StyleSheet.absoluteFill} onPress={press} />
+      {paused ? (
+        <View style={center} pointerEvents="none">
+          <Text style={{ fontSize: 70, color: 'rgba(255,255,255,0.75)' }}>▶</Text>
+        </View>
+      ) : null}
+      {heart ? (
+        <View style={center} pointerEvents="none">
+          <Animated.Text style={{ fontSize: 120, transform: [{ scale }] }}>❤️</Animated.Text>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+function VideoPlayer({ url, active, muted }) {
+  // cache on the phone so loops and replays are not downloaded again
+  const player = useVideoPlayer({ uri: url, useCaching: true }, (p) => {
     p.loop = true;
   });
+
+  useEffect(() => {
+    player.muted = !!muted;
+  }, [muted, player]);
 
   useEffect(() => {
     if (active) {
@@ -907,6 +1118,1269 @@ function AuthScreen({ t, lang, changeLang, onSession }) {
   );
 }
 
+const likingNow = {};
+
+// emoji reactions (the heart stays in the likes table)
+const EMOJIS = ['👍', '😂', '😍', '😮', '😢', '🔥', '👏'];
+const reactStore = { counts: {}, mine: {}, user: undefined, busy: {}, listeners: new Set() };
+const reactNotify = () => reactStore.listeners.forEach((f) => f((n) => n + 1));
+
+async function loadReactions(myId, ensureToken) {
+  try {
+    if (myId) await ensureToken();
+    const res = await api('rpc/reaction_counts', { method: 'POST', body: '{}' });
+    const rows = await res.json();
+    if (!res.ok) return;
+    const counts = {};
+    rows.forEach((r) => {
+      counts[r.video_id] = { ...(counts[r.video_id] || {}), [r.emoji]: Number(r.total) };
+    });
+    const mine = {};
+    if (myId) {
+      const own = await api('reactions?select=video_id,emoji&user_id=eq.' + myId);
+      if (own.ok) (await own.json()).forEach((r) => (mine[r.video_id] = r.emoji));
+    }
+    reactStore.counts = counts;
+    reactStore.mine = mine;
+    reactNotify();
+  } catch (e) {
+    // offline
+  }
+}
+
+// emoji = null removes my reaction
+async function writeReaction(videoId, emoji, myId, ensureToken) {
+  const id = String(videoId);
+  const prev = reactStore.mine[id] || null;
+  if (prev === emoji || reactStore.busy[id] || !myId) return;
+  reactStore.busy[id] = true;
+  const counts = { ...(reactStore.counts[id] || {}) };
+  if (prev) counts[prev] = Math.max(0, (counts[prev] || 0) - 1);
+  if (emoji) counts[emoji] = (counts[emoji] || 0) + 1;
+  reactStore.counts[id] = counts;
+  reactStore.mine[id] = emoji;
+  reactNotify();
+  try {
+    if (!(await ensureToken())) throw new Error('login');
+    const res = emoji
+      ? await api('reactions?on_conflict=video_id,user_id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify({ video_id: id, user_id: myId, emoji }),
+        })
+      : await api('reactions?video_id=eq.' + encodeURIComponent(id) + '&user_id=eq.' + myId, {
+          method: 'DELETE',
+        });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+  } catch (e) {
+    Alert.alert('Réaction non enregistrée', e.message);
+    await loadReactions(myId, ensureToken);
+  }
+  delete reactStore.busy[id];
+}
+
+function ReactionButton({ video, liked, likes, myId, ensureToken, toggleLike }) {
+  const [, refresh] = useState(0);
+  const [open, setOpen] = useState(false);
+  const pop = useRef(new Animated.Value(1)).current;
+  const id = String(video.id);
+
+  useEffect(() => {
+    reactStore.listeners.add(refresh);
+    if (reactStore.user !== myId) {
+      reactStore.user = myId;
+      loadReactions(myId, ensureToken);
+    }
+    return () => reactStore.listeners.delete(refresh);
+  }, [myId]);
+
+  const mine = myId ? reactStore.mine[id] : null;
+  const counts = reactStore.counts[id] || {};
+
+  useEffect(() => {
+    if (!liked && !mine) return;
+    pop.setValue(0.7);
+    Animated.spring(pop, { toValue: 1, friction: 3, tension: 140, useNativeDriver: true }).start();
+  }, [liked, mine]);
+
+  const choose = async (emoji) => {
+    setOpen(false);
+    if (emoji === '❤️') {
+      toggleLike(video);
+      return;
+    }
+    const next = mine === emoji ? null : emoji;
+    // one reaction per user: an emoji replaces the heart
+    if (next && liked) toggleLike(video);
+    await writeReaction(id, next, myId, ensureToken);
+  };
+
+  return (
+    <>
+      <TouchableOpacity
+        style={styles.action}
+        onPress={() => (mine ? choose(mine) : toggleLike(video))}
+        onLongPress={() => {
+          setOpen(true);
+          loadReactions(myId, ensureToken);
+        }}
+      >
+        <Animated.View style={{ transform: [{ scale: pop }] }}>
+          {mine ? (
+            <Text style={{ fontSize: 30 }}>{mine}</Text>
+          ) : (
+            <Ionicons
+              name={liked ? 'heart' : 'heart-outline'}
+              size={34}
+              color={liked ? '#FF3B5C' : '#FFFFFF'}
+              style={styles.iconShadow}
+            />
+          )}
+        </Animated.View>
+        <Text style={styles.actionText}>{formatCount(mine ? counts[mine] || 0 : likes)}</Text>
+      </TouchableOpacity>
+      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+        <Pressable
+          style={{ flex: 1, justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)' }}
+          onPress={() => setOpen(false)}
+        >
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center',
+            margin: 24, padding: 12, borderRadius: 24, backgroundColor: '#1C1C1E' }}>
+            {['❤️', ...EMOJIS].map((emoji) => {
+              const active = emoji === '❤️' ? liked : mine === emoji;
+              return (
+                <TouchableOpacity key={emoji} onPress={() => choose(emoji)}
+                  style={{ width: 64, alignItems: 'center', paddingVertical: 8, borderRadius: 16,
+                    backgroundColor: active ? '#A855F7' : 'transparent' }}>
+                  <Text style={{ fontSize: 32 }}>{emoji}</Text>
+                  <Text style={{ color: '#FFFFFF' }}>
+                    {formatCount(emoji === '❤️' ? likes : counts[emoji] || 0)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
+    </>
+  );
+}
+
+// private 1:1 calls
+const callControl = { start: null };
+
+function CallLayer({ myId, peer, ensureToken, getToken }) {
+  const [call, setCall] = useState(null);
+  const [mic, setMic] = useState(true);
+  const live = useRef({});
+  const starting = useRef(false);
+  live.current = { call, ensureToken, getToken };
+
+  const request = async (path, options) => {
+    if (!(await live.current.ensureToken())) throw new Error('login');
+    const res = await api(path, options);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'HTTP ' + res.status);
+    return data;
+  };
+  const write = (path, method, body) =>
+    request(path, {
+      method,
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify(body),
+    });
+  const allowed = async (kind) => {
+    if (Platform.OS !== 'android') return true;
+    const list = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+    if (kind === 'video') list.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    const r = await PermissionsAndroid.requestMultiple(list);
+    return list.every((p) => r[p] === 'granted');
+  };
+
+  callControl.start = async (kind) => {
+    if (live.current.call || starting.current || !peer) return;
+    starting.current = true;
+    try {
+      if (await allowed(kind)) {
+        const rows = await write('calls', 'POST', { caller_id: myId, callee_id: peer.id, kind });
+        setMic(true);
+        setCall({ row: rows[0], name: peer.username });
+      }
+    } catch (e) {
+      Alert.alert('Appel impossible', 'Cette personne doit d’abord t’avoir envoyé un message. ' + e.message);
+    }
+    starting.current = false;
+  };
+
+  const finish = (c) => {
+    setCall(null);
+    const status = c.row.callee_id === myId && c.row.status === 'ringing' ? 'rejected' : 'ended';
+    write('calls?id=eq.' + c.row.id, 'PATCH', { status }).catch(() => {});
+  };
+
+  const accept = async () => {
+    const c = live.current.call;
+    try {
+      if (!(await allowed(c.row.kind))) return;
+      const rows = await write('calls?id=eq.' + c.row.id, 'PATCH', { status: 'accepted' });
+      setMic(true);
+      setCall(rows[0] ? { ...c, row: rows[0] } : null);
+    } catch (e) {
+      Alert.alert('Appel impossible', e.message);
+    }
+  };
+
+  const check = async () => {
+    const c = live.current.call;
+    if (!c) {
+      const since = new Date(Date.now() - 45000).toISOString();
+      const rows = await request('calls?select=*&callee_id=eq.' + myId +
+        '&status=eq.ringing&created_at=gt.' + since + '&order=created_at.desc&limit=1');
+      if (!rows[0]) return;
+      const who = await request('profiles?select=username&id=eq.' + rows[0].caller_id);
+      if (!live.current.call) setCall({ row: rows[0], name: who[0] ? who[0].username : '...' });
+      return;
+    }
+    const rows = await request('calls?select=*&id=eq.' + c.row.id);
+    const row = rows[0];
+    if (!live.current.call || live.current.call.row.id !== c.row.id) return;
+    if (!row || row.status === 'ended' || row.status === 'rejected') {
+      setCall(null);
+    } else if (row.status === 'accepted' && !c.token) {
+      const token = await live.current.getToken('call-' + row.id, true);
+      if (live.current.call && live.current.call.row.id === row.id) setCall({ ...c, row, token });
+    } else if (row.status === 'ringing' && Date.now() - Date.parse(row.created_at) > 45000) {
+      finish(c);
+    }
+  };
+
+  const checkRef = useRef(check);
+  checkRef.current = check;
+  const callId = call ? call.row.id : null;
+  useEffect(() => {
+    if (!myId) return;
+    let running = false;
+    const timer = setInterval(async () => {
+      if (running) return;
+      running = true;
+      try {
+        await checkRef.current();
+      } catch (e) {
+        // offline, try again
+      }
+      running = false;
+    }, callId ? 2000 : 5000);
+    return () => clearInterval(timer);
+  }, [myId, callId]);
+
+  // ring tone and vibration while the phone is ringing (app open)
+  const ringing = !!call && call.row.status === 'ringing';
+  const incomingNow = ringing && call.row.callee_id === myId;
+  useEffect(() => {
+    if (!ringing) return;
+    let player = null;
+    try {
+      player = createVideoPlayer(require('./assets/ring.wav'));
+      player.loop = true;
+      player.volume = incomingNow ? 1 : 0.4;
+      player.play();
+    } catch (e) {
+      // no sound available
+    }
+    if (incomingNow) Vibration.vibrate([0, 700, 500], true);
+    return () => {
+      Vibration.cancel();
+      try {
+        player && player.release();
+      } catch (e) {
+        // already released
+      }
+    };
+  }, [ringing, incomingNow]);
+
+  if (!call) return null;
+  const incoming = call.row.callee_id === myId && call.row.status === 'ringing';
+  const round = (color) => ({
+    width: 70, height: 70, borderRadius: 35, marginHorizontal: 24,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: color,
+  });
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={() => finish(call)}>
+      <View style={{ flex: 1, backgroundColor: '#080808', paddingVertical: 48 }}>
+        <Text style={{ color: '#FFFFFF', fontSize: 24, textAlign: 'center' }}>@{call.name}</Text>
+        <Text style={{ color: '#AAAAAA', textAlign: 'center', marginTop: 8 }}>
+          {incoming
+            ? (call.row.kind === 'video' ? 'Appel vidéo entrant…' : 'Appel vocal entrant…')
+            : call.token ? 'En communication' : 'Connexion…'}
+        </Text>
+        <View style={{ flex: 1 }}>
+          {call.token ? (
+            <RoomStage serverUrl={LIVEKIT_URL} token={call.token}
+              kind={call.row.kind} mic={mic} cam={true} />
+          ) : null}
+        </View>
+        <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+          {incoming ? (
+            <TouchableOpacity onPress={accept} style={round('#16A34A')}>
+              <Text style={{ fontSize: 28 }}>📞</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity onPress={() => setMic(!mic)} style={round('#333333')}>
+              <Text style={{ fontSize: 28 }}>{mic ? '🎙️' : '🔇'}</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity onPress={() => finish(call)} style={round('#DC2626')}>
+            <Text style={{ fontSize: 28 }}>📵</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+// notifications list (bell in the header)
+const noteAgo = (iso) => {
+  const sec = (Date.now() - Date.parse(iso)) / 1000;
+  if (sec < 60) return 'maintenant';
+  if (sec < 3600) return Math.floor(sec / 60) + ' min';
+  if (sec < 86400) return Math.floor(sec / 3600) + ' h';
+  return Math.floor(sec / 86400) + ' j';
+};
+
+function noteText(n, name) {
+  const who = '@' + name;
+  if (n.type === 'message') return who + ' t’a écrit : ' + n.info;
+  if (n.type === 'call') return who + (n.info === 'video' ? ' t’a appelé en vidéo' : ' t’a appelé');
+  if (n.type === 'like') return who + ' a aimé ta vidéo';
+  if (n.type === 'reaction') return who + ' a réagi ' + n.info + ' à ta vidéo';
+  if (n.type === 'battle') return who + (n.info === 'start' ? ' a accepté ton défi ⚔️' : ' te défie en Battle ⚔️');
+  if (n.type === 'comment') return who + ' a commenté : ' + n.info;
+  return who + ' te suit maintenant';
+}
+
+const NOTE_ICONS = { battle: '⚔️', message: '💬', call: '📞', like: '❤️', reaction: '😍', comment: '🗨️', follow: '👤' };
+
+function NotesBell({ myId, ensureToken, openChat }) {
+  const [unread, setUnread] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState([]);
+  const [names, setNames] = useState({});
+  const [fresh, setFresh] = useState({});
+
+  const request = async (path, options) => {
+    if (!(await ensureToken())) throw new Error('login');
+    const res = await api(path, options);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.status === 204 ? null : res.json();
+  };
+
+  const count = async () => {
+    try {
+      const rows = await request('notifications?select=id&read=eq.false&limit=100');
+      setUnread(rows ? rows.length : 0);
+    } catch (e) {
+      // offline
+    }
+  };
+
+  useEffect(() => {
+    if (!myId) {
+      setUnread(0);
+      return;
+    }
+    count();
+    const timer = setInterval(count, 45000);
+    return () => clearInterval(timer);
+  }, [myId]);
+
+  const show = async () => {
+    setOpen(true);
+    try {
+      const rows = (await request('notifications?select=*&order=created_at.desc&limit=50')) || [];
+      const ids = [...new Set(rows.map((r) => r.actor_id).filter(Boolean))];
+      if (ids.length) {
+        const people = await request('profiles?select=id,username&id=in.(' + ids.join(',') + ')');
+        const map = {};
+        people.forEach((p) => (map[p.id] = p.username));
+        setNames(map);
+      }
+      const isNew = {};
+      rows.forEach((r) => (isNew[r.id] = !r.read));
+      setFresh(isNew);
+      setItems(rows);
+      if (rows.some((r) => !r.read)) {
+        setUnread(0);
+        await request('notifications?read=eq.false', {
+          method: 'PATCH',
+          body: JSON.stringify({ read: true }),
+        });
+      }
+    } catch (e) {
+      // keep what is shown
+    }
+  };
+
+  return (
+    <>
+      <TouchableOpacity onPress={show}>
+        <Ionicons name="notifications-outline" size={26} color="#FFFFFF" />
+        {unread > 0 ? (
+          <View style={styles.bellBadge}>
+            <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
+          </View>
+        ) : null}
+      </TouchableOpacity>
+      <Modal visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: '#080808', paddingTop: 40 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+            <Text style={{ flex: 1, color: '#FFFFFF', fontSize: 22, fontWeight: '700' }}>Notifications</Text>
+            <TouchableOpacity onPress={() => setOpen(false)}>
+              <Text style={{ color: '#FFFFFF', fontSize: 24 }}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <ScrollView>
+            {items.length === 0 ? (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 60 }}>
+                Aucune notification pour le moment
+              </Text>
+            ) : null}
+            {items.map((n) => {
+              const name = names[n.actor_id] || '...';
+              const chat = n.type === 'message' || n.type === 'call' || n.type === 'battle';
+              return (
+                <TouchableOpacity
+                  key={n.id}
+                  disabled={!chat}
+                  onPress={() => {
+                    setOpen(false);
+                    if (n.type === 'battle') battleControl.open && battleControl.open(Number(n.video_id));
+                    else openChat(n.actor_id, name);
+                  }}
+                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12,
+                    paddingHorizontal: 16, backgroundColor: fresh[n.id] ? '#1B1230' : 'transparent' }}
+                >
+                  <Text style={{ fontSize: 26, marginRight: 12 }}>{NOTE_ICONS[n.type] || '🔔'}</Text>
+                  <Text style={{ flex: 1, color: '#FFFFFF' }} numberOfLines={2}>{noteText(n, name)}</Text>
+                  <Text style={{ color: '#888888', marginLeft: 8 }}>{noteAgo(n.created_at)}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
+// battles between videos
+const battleControl = { hub: null, open: null };
+
+function BattleLayer({ myId, ensureToken }) {
+  const [view, setView] = useState(null);
+  const [invites, setInvites] = useState([]);
+  const [running, setRunning] = useState([]);
+  const [names, setNames] = useState({});
+  const [videos, setVideos] = useState([]);
+  const [target, setTarget] = useState(null);
+  const [nameInput, setNameInput] = useState('');
+  const [pickFor, setPickFor] = useState(null);
+  const [cur, setCur] = useState(null);
+  const [score, setScore] = useState({ status: 'active', a: 0, b: 0, left: 0 });
+  const [extra, setExtra] = useState({ a: 0, b: 0 });
+  const [seconds, setSeconds] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef({ a: 0, b: 0 });
+  const endAt = useRef(0);
+
+  const call = async (path, options) => {
+    if (!(await ensureToken())) throw new Error('Connecte-toi d’abord');
+    const res = await api(path, options);
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) throw new Error((data && (data.message || data.error)) || 'HTTP ' + res.status);
+    return data;
+  };
+  const rpc = (name, body) => call('rpc/' + name, { method: 'POST', body: JSON.stringify(body) });
+  const fail = (e) => Alert.alert('Battle', e.message);
+
+  const loadHub = async () => {
+    try {
+      const now = new Date().toISOString();
+      const inv = await call('battles?select=*&opponent_id=eq.' + myId + '&status=eq.invited&order=created_at.desc&limit=10');
+      const act = await call('battles?select=*&status=eq.active&ends_at=gt.' + now + '&order=ends_at.asc&limit=10');
+      setInvites(inv);
+      setRunning(act);
+      const ids = [...new Set([...inv, ...act].flatMap((b) => [b.challenger_id, b.opponent_id]))];
+      if (ids.length) {
+        const people = await call('profiles?select=id,username&id=in.(' + ids.join(',') + ')');
+        const map = {};
+        people.forEach((p) => (map[p.id] = p.username));
+        setNames(map);
+      }
+    } catch (e) {
+      // keep what is shown
+    }
+  };
+
+  const startPick = async () => {
+    try {
+      const rows = await call('videos?select=id,description&user_id=eq.' + myId + '&order=created_at.desc&limit=20');
+      setVideos(rows || []);
+      setView('pick');
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const openBattle = async (id) => {
+    try {
+      const rows = await call('battles?select=*&id=eq.' + id);
+      const b = rows && rows[0];
+      if (!b) return;
+      if (b.status === 'invited') {
+        if (b.opponent_id === myId) {
+          setPickFor({ mode: 'accept', battle: b });
+          await startPick();
+        }
+        return;
+      }
+      if (b.status !== 'active' || !b.opponent_video) {
+        Alert.alert('Battle', 'Ce défi n’est plus disponible.');
+        return;
+      }
+      const vids = await call('videos?select=id,username,video_url&id=in.(' + b.challenger_video + ',' + b.opponent_video + ')');
+      const byId = {};
+      vids.forEach((v) => (byId[String(v.id)] = v));
+      pending.current = { a: 0, b: 0 };
+      setExtra({ a: 0, b: 0 });
+      setScore({ status: 'active', a: 0, b: 0, left: 0 });
+      setCur({ battle: b, a: byId[b.challenger_video], b: byId[b.opponent_video] });
+      setView('watch');
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  battleControl.hub = () => {
+    if (!myId) {
+      Alert.alert('Battle', 'Connecte-toi d’abord');
+      return;
+    }
+    setView('hub');
+    loadHub();
+  };
+  battleControl.open = (id) => {
+    if (myId) openBattle(id);
+  };
+
+  const challenge = async () => {
+    const name = nameInput.trim().replace(/^@/, '');
+    if (!name) return;
+    try {
+      const rows = await call('profiles?select=id,username&username=eq.' + encodeURIComponent(name) + '&limit=1');
+      if (!rows[0] || rows[0].id === myId) {
+        Alert.alert('Battle', 'Utilisateur introuvable.');
+        return;
+      }
+      setTarget({ id: rows[0].id, name: rows[0].username });
+      setPickFor({ mode: 'create' });
+      await startPick();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const chooseVideo = async (video) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (pickFor.mode === 'accept') {
+        await rpc('battle_respond', { p_battle: pickFor.battle.id, p_accept: true, p_video: String(video.id) });
+        await openBattle(pickFor.battle.id);
+      } else {
+        await rpc('battle_create', { p_opponent: target.id, p_video: String(video.id) });
+        Alert.alert('Battle', 'Défi envoyé à @' + target.name);
+        setNameInput('');
+        setView('hub');
+        loadHub();
+      }
+    } catch (e) {
+      fail(e);
+    }
+    setBusy(false);
+  };
+
+  const decline = async (b) => {
+    try {
+      await rpc('battle_respond', { p_battle: b.id, p_accept: false, p_video: null });
+      loadHub();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  useEffect(() => {
+    if (view !== 'watch' || !cur) return;
+    let stop = false;
+    const id = cur.battle.id;
+    const tick = async () => {
+      try {
+        const st = await rpc('battle_state', { p_battle: id });
+        if (stop || !st) return;
+        setScore(st);
+        endAt.current = Date.now() + st.left * 1000;
+        setExtra({ a: pending.current.a, b: pending.current.b });
+      } catch (e) {
+        // try again
+      }
+    };
+    tick();
+    const poll = setInterval(tick, 3000);
+    const clock = setInterval(() => setSeconds(Math.max(0, Math.round((endAt.current - Date.now()) / 1000))), 500);
+    const flush = setInterval(async () => {
+      for (const side of ['a', 'b']) {
+        const n = Math.min(pending.current[side], 10);
+        if (n > 0) {
+          pending.current[side] -= n;
+          try {
+            await rpc('battle_vote', { p_battle: id, p_side: side, p_count: n });
+          } catch (e) {
+            pending.current[side] = 0;
+          }
+        }
+      }
+    }, 1500);
+    return () => {
+      stop = true;
+      clearInterval(poll);
+      clearInterval(clock);
+      clearInterval(flush);
+    };
+  }, [view, cur]);
+
+  const close = () => {
+    setView(null);
+    setCur(null);
+  };
+  const dark = { flex: 1, backgroundColor: '#080808', paddingTop: 44 };
+  const white = { color: '#FFFFFF' };
+  const button = (color) => ({ backgroundColor: color, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 16 });
+
+  if (!view) return null;
+
+  if (view === 'pick') {
+    return (
+      <Modal visible animationType="slide" onRequestClose={() => setView('hub')}>
+        <View style={dark}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+            <Text style={[white, { flex: 1, fontSize: 20, fontWeight: '700' }]}>
+              {pickFor && pickFor.mode === 'accept' ? 'Choisis ta vidéo pour le duel' : 'Ta vidéo contre @' + (target ? target.name : '')}
+            </Text>
+            <TouchableOpacity onPress={() => setView('hub')}>
+              <Text style={[white, { fontSize: 24 }]}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <ScrollView>
+            {videos.length === 0 ? (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 50 }}>Tu n’as pas encore de vidéo.</Text>
+            ) : null}
+            {videos.map((v) => (
+              <TouchableOpacity key={v.id} onPress={() => chooseVideo(v)} disabled={busy}
+                style={{ padding: 16, borderBottomWidth: 1, borderBottomColor: '#222222' }}>
+                <Text style={white} numberOfLines={2}>🎬 {v.description || 'Vidéo #' + v.id}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      </Modal>
+    );
+  }
+
+  if (view === 'watch' && cur) {
+    const a = score.a + extra.a;
+    const b = score.b + extra.b;
+    const total = Math.max(a + b, 1);
+    const isPlayer = cur.battle.challenger_id === myId || cur.battle.opponent_id === myId;
+    const finished = score.status === 'finished';
+    const pane = (side, v, color) => (
+      <View style={{ flex: 1, backgroundColor: '#111111', overflow: 'hidden' }}>
+        {v ? <VideoPlayer url={v.video_url} active muted={side === 'b'} /> : null}
+        <View style={{ position: 'absolute', left: 8, bottom: 8, right: 8, flexDirection: 'row', alignItems: 'center' }}>
+          <Text style={[white, { flex: 1, fontWeight: '700' }]} numberOfLines={1}>@{v ? v.username : '...'}</Text>
+          {!isPlayer && !finished ? (
+            <TouchableOpacity onPress={() => {
+              pending.current[side] += 1;
+              setExtra((e) => ({ ...e, [side]: e[side] + 1 }));
+            }} style={{ width: 54, height: 54, borderRadius: 27, backgroundColor: color, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ fontSize: 26 }}>❤️</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      </View>
+    );
+    return (
+      <Modal visible animationType="slide" onRequestClose={close}>
+        <View style={dark}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 10 }}>
+            <Text style={[white, { flex: 1, fontSize: 20, fontWeight: '800' }]}>⚔️ BATTLE</Text>
+            <Text style={[white, { fontSize: 20, fontWeight: '700', marginRight: 16 }]}>
+              {finished ? 'Terminé' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')}
+            </Text>
+            <TouchableOpacity onPress={close}>
+              <Text style={[white, { fontSize: 24 }]}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={{ flex: 1, flexDirection: 'row' }}>
+            {pane('a', cur.a, '#EC4899')}
+            <View style={{ width: 2, backgroundColor: '#000000' }} />
+            {pane('b', cur.b, '#3B82F6')}
+          </View>
+          <View style={{ padding: 16 }}>
+            <View style={{ flexDirection: 'row', height: 14, borderRadius: 7, overflow: 'hidden', backgroundColor: '#222222' }}>
+              <View style={{ flex: a / total, backgroundColor: '#EC4899' }} />
+              <View style={{ flex: b / total, backgroundColor: '#3B82F6' }} />
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }}>
+              <Text style={[white, { fontSize: 20, fontWeight: '800' }]}>{a}</Text>
+              <Text style={[white, { fontSize: 20, fontWeight: '800' }]}>{b}</Text>
+            </View>
+            {finished ? (
+              <Text style={[white, { textAlign: 'center', fontSize: 20, marginTop: 8 }]}>
+                {a === b ? 'Égalité 🤝' : '🏆 Gagnant : @' + (a > b ? cur.a : cur.b).username}
+              </Text>
+            ) : (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 8 }}>
+                {isPlayer ? 'Tu participes à ce duel' : 'Touche ❤️ pour soutenir ta vidéo (60 max)'}
+              </Text>
+            )}
+          </View>
+        </View>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={close}>
+      <View style={dark}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+          <Text style={[white, { flex: 1, fontSize: 22, fontWeight: '800' }]}>⚔️ Battle</Text>
+          <TouchableOpacity onPress={close}>
+            <Text style={[white, { fontSize: 24 }]}>✕</Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16 }}>
+          <Text style={[white, { fontWeight: '700', marginBottom: 8 }]}>Défier un utilisateur</Text>
+          <View style={{ flexDirection: 'row', marginBottom: 24 }}>
+            <TextInput
+              style={{ flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, color: '#FFFFFF', backgroundColor: '#1C1C1E' }}
+              placeholder="@pseudo"
+              placeholderTextColor="#888888"
+              autoCapitalize="none"
+              value={nameInput}
+              onChangeText={setNameInput}
+            />
+            <TouchableOpacity onPress={challenge} style={[button('#A855F7'), { marginLeft: 8, justifyContent: 'center' }]}>
+              <Text style={[white, { fontWeight: '700' }]}>Défier</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={[white, { fontWeight: '700', marginBottom: 8 }]}>Invitations reçues</Text>
+          {invites.length === 0 ? <Text style={{ color: '#888888', marginBottom: 24 }}>Aucune invitation</Text> : null}
+          {invites.map((b) => (
+            <View key={b.id} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+              <Text style={[white, { flex: 1 }]}>⚔️ @{names[b.challenger_id] || '...'} te défie</Text>
+              <TouchableOpacity onPress={() => openBattle(b.id)} style={button('#16A34A')}>
+                <Text style={[white, { fontWeight: '700' }]}>Accepter</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => decline(b)} style={[button('#333333'), { marginLeft: 8 }]}>
+                <Text style={white}>Refuser</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+
+          <Text style={[white, { fontWeight: '700', marginTop: 12, marginBottom: 8 }]}>Duels en cours</Text>
+          {running.length === 0 ? <Text style={{ color: '#888888' }}>Aucun duel pour le moment</Text> : null}
+          {running.map((b) => (
+            <TouchableOpacity key={b.id} onPress={() => openBattle(b.id)}
+              style={{ padding: 14, borderRadius: 14, backgroundColor: '#1C1C1E', marginBottom: 8 }}>
+              <Text style={white}>
+                @{names[b.challenger_id] || '...'}  ⚔️  @{names[b.opponent_id] || '...'}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
+// ---------- helpers for database calls ----------
+async function dbCall(ensureToken, path, options) {
+  if (!(await ensureToken())) throw new Error('Connecte-toi d’abord');
+  const res = await api(path, options);
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error((data && (data.message || data.error)) || 'HTTP ' + res.status);
+  return data;
+}
+const dbRpc = (ensureToken, name, body) =>
+  dbCall(ensureToken, 'rpc/' + name, { method: 'POST', body: JSON.stringify(body || {}) });
+
+// deletes a video (own video or admin) and its file in the storage
+async function removeVideo(video, admin, ensureToken) {
+  const numeric = Number(String(video.id).replace(/^r/, ''));
+  const url = await dbRpc(
+    ensureToken,
+    admin ? 'admin_delete_video' : 'delete_my_video',
+    admin ? { p_video: numeric, p_reason: 'admin' } : { p_video: numeric }
+  );
+  const marker = '/object/public/videos/';
+  const at = url ? String(url).indexOf(marker) : -1;
+  if (at >= 0) {
+    const token = await ensureToken();
+    await fetch(SUPABASE_URL + '/storage/v1/object/videos/' + String(url).slice(at + marker.length), {
+      method: 'DELETE',
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + token },
+    }).catch(() => {});
+  }
+}
+
+const authPut = async (token, body) => {
+  const res = await fetch(SUPABASE_URL + '/auth/v1/user', {
+    method: 'PUT',
+    headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify(body),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.msg || d.message || d.error_description || 'Erreur');
+};
+
+const NOTE_TYPES = [
+  ['message', '💬 Messages'],
+  ['call', '📞 Appels'],
+  ['like', '❤️ J’aime'],
+  ['reaction', '😍 Réactions'],
+  ['comment', '🗨️ Commentaires'],
+  ['follow', '👤 Nouveaux abonnés'],
+  ['battle', '⚔️ Battle'],
+];
+const LEGAL_URL = 'https://boubasaadi03-hash.github.io/VYRA/';
+
+// ---------- settings ----------
+function SettingsLayer({ open, onClose, lang, changeLang, blocked, people, unblockUser, logout,
+  myId, myName, ensureToken, isAdmin, openAdmin, mine }) {
+  const [muted, setMuted] = useState([]);
+  const [name, setName] = useState('');
+  const [pwd, setPwd] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open || !myId) return;
+    setName(myName);
+    setPwd('');
+    dbCall(ensureToken, 'notification_prefs?select=muted&user_id=eq.' + myId)
+      .then((rows) => setMuted(rows && rows[0] ? rows[0].muted || [] : []))
+      .catch(() => {});
+  }, [open, myId]);
+
+  const toggle = async (type, on) => {
+    const next = on ? muted.filter((x) => x !== type) : [...muted, type];
+    setMuted(next);
+    try {
+      await dbCall(ensureToken, 'notification_prefs?on_conflict=user_id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({ user_id: myId, muted: next }),
+      });
+    } catch (e) {
+      Alert.alert('Paramètres', e.message);
+    }
+  };
+
+  const saveName = async () => {
+    const value = name.trim();
+    if (value.length < 3 || value.length > 30) {
+      Alert.alert('Nom', 'Entre 3 et 30 caractères.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await dbCall(ensureToken, 'profiles?id=eq.' + myId, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ username: value }),
+      });
+      await authPut(await ensureToken(), { data: { username: value } });
+      Alert.alert('Nom modifié', 'Redémarre VYRA pour tout mettre à jour.');
+    } catch (e) {
+      Alert.alert('Nom', e.message);
+    }
+    setBusy(false);
+  };
+
+  const savePassword = async () => {
+    if (pwd.length < 6) {
+      Alert.alert('Mot de passe', '6 caractères minimum.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await authPut(await ensureToken(), { password: pwd });
+      setPwd('');
+      Alert.alert('Mot de passe', 'Mot de passe modifié.');
+    } catch (e) {
+      Alert.alert('Mot de passe', e.message);
+    }
+    setBusy(false);
+  };
+
+  const wipe = async () => {
+    setBusy(true);
+    try {
+      for (const v of mine) {
+        try {
+          await removeVideo(v, false, ensureToken);
+        } catch (e) {
+          // the server removes the rest
+        }
+      }
+      await dbRpc(ensureToken, 'delete_my_account');
+      onClose();
+      logout();
+    } catch (e) {
+      Alert.alert('Suppression', e.message);
+    }
+    setBusy(false);
+  };
+
+  const deleteAccount = () =>
+    Alert.alert('Supprimer mon compte', 'Tes vidéos, messages et données seront supprimés définitivement.', [
+      { text: 'Annuler', style: 'cancel' },
+      {
+        text: 'Continuer',
+        style: 'destructive',
+        onPress: () =>
+          Alert.alert('Dernière confirmation', 'Cette action est irréversible.', [
+            { text: 'Annuler', style: 'cancel' },
+            { text: 'Supprimer définitivement', style: 'destructive', onPress: wipe },
+          ]),
+      },
+    ]);
+
+  const white = { color: '#FFFFFF' };
+  const title = { color: '#A855F7', fontWeight: '800', marginTop: 28, marginBottom: 10 };
+  const row = { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 };
+  const input = { height: 44, borderRadius: 12, paddingHorizontal: 14, color: '#FFFFFF', backgroundColor: '#1C1C1E', flex: 1 };
+  const pill = (color) => ({ backgroundColor: color, borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14, marginLeft: 8 });
+
+  return (
+    <Modal visible={open} animationType="slide" onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: '#080808', paddingTop: 44 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+          <Text style={[white, { flex: 1, fontSize: 22, fontWeight: '800' }]}>⚙️ Paramètres</Text>
+          <TouchableOpacity onPress={onClose}>
+            <Text style={[white, { fontSize: 24 }]}>✕</Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+          <Text style={[title, { marginTop: 0 }]}>COMPTE</Text>
+          <View style={row}>
+            <TextInput style={input} value={name} onChangeText={setName} placeholder="Nom d’utilisateur"
+              placeholderTextColor="#777777" autoCapitalize="none" />
+            <TouchableOpacity style={pill('#A855F7')} onPress={saveName} disabled={busy}>
+              <Text style={[white, { fontWeight: '700' }]}>OK</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={row}>
+            <TextInput style={input} value={pwd} onChangeText={setPwd} placeholder="Nouveau mot de passe"
+              placeholderTextColor="#777777" secureTextEntry autoCapitalize="none" />
+            <TouchableOpacity style={pill('#A855F7')} onPress={savePassword} disabled={busy}>
+              <Text style={[white, { fontWeight: '700' }]}>OK</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={title}>NOTIFICATIONS</Text>
+          {NOTE_TYPES.map(([type, label]) => (
+            <View key={type} style={row}>
+              <Text style={[white, { flex: 1 }]}>{label}</Text>
+              <Switch value={!muted.includes(type)} onValueChange={(on) => toggle(type, on)}
+                trackColor={{ true: '#A855F7', false: '#3A3A3C' }} thumbColor="#FFFFFF" />
+            </View>
+          ))}
+
+          <Text style={title}>CONFIDENTIALITÉ</Text>
+          {Object.keys(blocked).filter((k) => blocked[k]).length === 0 ? (
+            <Text style={{ color: '#888888' }}>Aucun utilisateur bloqué</Text>
+          ) : (
+            Object.keys(blocked).filter((k) => blocked[k]).map((bid) => {
+              const pe = people.find((x) => x.id === bid);
+              return (
+                <View key={bid} style={row}>
+                  <Text style={[white, { flex: 1 }]}>@{pe ? pe.username : bid.slice(0, 8)}</Text>
+                  <TouchableOpacity style={pill('#333333')} onPress={() => unblockUser(bid)}>
+                    <Text style={white}>Débloquer</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })
+          )}
+
+          <Text style={title}>LANGUE</Text>
+          <View style={{ flexDirection: 'row' }}>
+            {[['fr', 'Français'], ['ar', 'العربية'], ['en', 'English']].map(([code, label]) => (
+              <TouchableOpacity key={code} onPress={() => changeLang(code)}
+                style={[pill(lang === code ? '#A855F7' : '#1C1C1E'), { marginLeft: 0, marginRight: 8 }]}>
+                <Text style={white}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <Text style={title}>À PROPOS</Text>
+          <Text style={{ color: '#888888', marginBottom: 8 }}>VYRA · Global Video Social Platform</Text>
+          <TouchableOpacity onPress={() => Linking.openURL(LEGAL_URL + 'terms.html')} style={row}>
+            <Text style={white}>📄 Conditions d’utilisation</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => Linking.openURL(LEGAL_URL + 'privacy.html')} style={row}>
+            <Text style={white}>🔒 Politique de confidentialité</Text>
+          </TouchableOpacity>
+
+          {isAdmin ? (
+            <>
+              <Text style={title}>ADMINISTRATION</Text>
+              <TouchableOpacity onPress={openAdmin} style={[pill('#7C3AED'), { marginLeft: 0, alignSelf: 'flex-start' }]}>
+                <Text style={[white, { fontWeight: '700' }]}>🛡️ Ouvrir la page admin</Text>
+              </TouchableOpacity>
+            </>
+          ) : null}
+
+          <Text style={title}>SESSION</Text>
+          <TouchableOpacity onPress={logout} style={[pill('#333333'), { marginLeft: 0, alignSelf: 'flex-start' }]}>
+            <Text style={white}>Se déconnecter</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={deleteAccount} disabled={busy}
+            style={[pill('#7F1D1D'), { marginLeft: 0, alignSelf: 'flex-start', marginTop: 12 }]}>
+            <Text style={[white, { fontWeight: '700' }]}>🗑 Supprimer mon compte</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
+// ---------- admin page ----------
+function AdminLayer({ open, onClose, ensureToken }) {
+  const [tab, setTab] = useState('stats');
+  const [stats, setStats] = useState(null);
+  const [reports, setReports] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [search, setSearch] = useState('');
+  const fail = (e) => Alert.alert('Admin', e.message);
+
+  const load = async (which, q) => {
+    try {
+      if (which === 'stats') setStats(await dbRpc(ensureToken, 'admin_stats'));
+      if (which === 'reports') {
+        setReports((await dbCall(ensureToken, 'reports?select=*&status=eq.open&order=created_at.desc&limit=30')) || []);
+      }
+      if (which === 'users') {
+        setUsers((await dbRpc(ensureToken, 'admin_list_users', { p_search: q || '', p_limit: 50 })) || []);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  };
+  useEffect(() => {
+    if (open) load(tab, search);
+  }, [open, tab]);
+
+  const resolve = async (r, status) => {
+    try {
+      await dbRpc(ensureToken, 'admin_resolve_report', { p_report: r.id, p_status: status, p_note: '' });
+      load('reports');
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const ask = (text, fn) =>
+    Alert.alert('Confirmer', text, [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Oui', style: 'destructive', onPress: fn },
+    ]);
+  const removeReported = (r) =>
+    ask('Supprimer cette vidéo définitivement ?', async () => {
+      try {
+        await removeVideo({ id: r.target_id }, true, ensureToken);
+        await resolve(r, 'actioned');
+      } catch (e) {
+        fail(e);
+      }
+    });
+  const setBan = (id, banned) =>
+    ask(banned ? 'Bannir cet utilisateur ?' : 'Lever le bannissement ?', async () => {
+      try {
+        await dbRpc(ensureToken, 'admin_set_ban', { p_user: id, p_banned: banned, p_reason: 'admin' });
+        load('users', search);
+      } catch (e) {
+        fail(e);
+      }
+    });
+
+  const white = { color: '#FFFFFF' };
+  const small = (color) => ({ backgroundColor: color, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 12, marginRight: 8, marginTop: 8 });
+  const LABELS = {
+    users: 'Utilisateurs', users_7d: 'Nouveaux (7 j)', banned: 'Bannis', videos: 'Vidéos',
+    videos_7d: 'Vidéos (7 j)', hidden_videos: 'Vidéos masquées', comments: 'Commentaires',
+    likes: 'J’aime', open_reports: 'Signalements ouverts',
+  };
+
+  return (
+    <Modal visible={open} animationType="slide" onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: '#080808', paddingTop: 44 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}>
+          <Text style={[white, { flex: 1, fontSize: 22, fontWeight: '800' }]}>🛡️ Administration</Text>
+          <TouchableOpacity onPress={onClose}>
+            <Text style={[white, { fontSize: 24 }]}>✕</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={{ flexDirection: 'row', paddingHorizontal: 12 }}>
+          {[['stats', 'Stats'], ['reports', 'Signalements'], ['users', 'Utilisateurs']].map(([key, label]) => (
+            <TouchableOpacity key={key} onPress={() => setTab(key)}
+              style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 16, marginRight: 8,
+                backgroundColor: tab === key ? '#A855F7' : '#1C1C1E' }}>
+              <Text style={white}>{label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+          {tab === 'stats' && stats
+            ? Object.keys(LABELS).map((k) => (
+                <View key={k} style={{ flexDirection: 'row', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#1C1C1E' }}>
+                  <Text style={[white, { flex: 1 }]}>{LABELS[k]}</Text>
+                  <Text style={[white, { fontWeight: '800' }]}>{String(stats[k] != null ? stats[k] : '-')}</Text>
+                </View>
+              ))
+            : null}
+
+          {tab === 'reports' ? (
+            reports.length === 0 ? (
+              <Text style={{ color: '#888888', textAlign: 'center', marginTop: 40 }}>Aucun signalement ouvert 🎉</Text>
+            ) : (
+              reports.map((r) => (
+                <View key={r.id} style={{ padding: 12, borderRadius: 14, backgroundColor: '#1C1C1E', marginBottom: 10 }}>
+                  <Text style={[white, { fontWeight: '700' }]}>
+                    {r.target_type} · {String(r.target_id).slice(0, 12)}
+                  </Text>
+                  <Text style={{ color: '#CCCCCC', marginTop: 4 }}>{r.reason}</Text>
+                  {r.details ? <Text style={{ color: '#888888', marginTop: 4 }}>{r.details}</Text> : null}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+                    {r.target_type === 'video' ? (
+                      <TouchableOpacity style={small('#B91C1C')} onPress={() => removeReported(r)}>
+                        <Text style={white}>Supprimer la vidéo</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {r.target_type === 'user' ? (
+                      <TouchableOpacity style={small('#B91C1C')} onPress={() => setBan(r.target_id, true)}>
+                        <Text style={white}>Bannir</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    <TouchableOpacity style={small('#166534')} onPress={() => resolve(r, 'actioned')}>
+                      <Text style={white}>Traité</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={small('#333333')} onPress={() => resolve(r, 'dismissed')}>
+                      <Text style={white}>Ignorer</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ))
+            )
+          ) : null}
+
+          {tab === 'users' ? (
+            <>
+              <View style={{ flexDirection: 'row', marginBottom: 12 }}>
+                <TextInput style={{ flex: 1, height: 44, borderRadius: 12, paddingHorizontal: 14, color: '#FFFFFF', backgroundColor: '#1C1C1E' }}
+                  placeholder="Rechercher un pseudo" placeholderTextColor="#777777" autoCapitalize="none"
+                  value={search} onChangeText={setSearch} onSubmitEditing={() => load('users', search)} />
+                <TouchableOpacity style={small('#A855F7')} onPress={() => load('users', search)}>
+                  <Text style={white}>OK</Text>
+                </TouchableOpacity>
+              </View>
+              {users.map((u) => (
+                <View key={u.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#1C1C1E' }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={white}>@{u.username}{u.user_is_admin ? ' 🛡️' : ''}{u.banned ? ' 🚫' : ''}</Text>
+                    <Text style={{ color: '#888888' }}>{u.video_count} vidéo(s)</Text>
+                  </View>
+                  {!u.user_is_admin ? (
+                    <TouchableOpacity style={small(u.banned ? '#166534' : '#B91C1C')} onPress={() => setBan(u.id, !u.banned)}>
+                      <Text style={white}>{u.banned ? 'Débannir' : 'Bannir'}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ))}
+            </>
+          ) : null}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
+// ---------- push notifications (app closed) ----------
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: false,
+    shouldShowList: false,
+    shouldPlaySound: false,
+    shouldSetBadge: false,
+  }),
+});
+
+const pushControl = { clear: null };
+
+function PushSetup({ myId, ensureToken }) {
+  const saved = useRef(null);
+
+  useEffect(() => {
+    pushControl.clear = async () => {
+      const token = saved.current;
+      saved.current = null;
+      if (token) await dbRpc(ensureToken, 'unregister_device', { p_token: token });
+    };
+    if (Platform.OS !== 'android' || !myId) return;
+    let sub = null;
+    const register = async (token) => {
+      saved.current = token;
+      await dbRpc(ensureToken, 'register_device', { p_token: token });
+    };
+    (async () => {
+      await Notifications.setNotificationChannelAsync('calls', {
+        name: 'Appels',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: 'ring.wav',
+        vibrationPattern: [0, 600, 400, 600],
+        enableVibrate: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
+      await Notifications.setNotificationChannelAsync('default', {
+        name: 'Notifications',
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+      const perm = await Notifications.requestPermissionsAsync();
+      if (!perm.granted) return;
+      const t = await Notifications.getDevicePushTokenAsync();
+      await register(String(t.data));
+      sub = Notifications.addPushTokenListener((n) => register(String(n.data)).catch(() => {}));
+    })().catch(() => {});
+    return () => {
+      if (sub) sub.remove();
+    };
+  }, [myId]);
+
+  return null;
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState('Home');
   const [activeFeed, setActiveFeed] = useState('forYou');
@@ -975,6 +2449,19 @@ function AppContent() {
   const me = session ? session.user : null;
   const myId = me ? me.id : null;
   const myName = (me && me.user_metadata && me.user_metadata.username) || 'user';
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+
+  useEffect(() => {
+    if (!myId) {
+      setIsAdmin(false);
+      return;
+    }
+    dbRpc(ensureToken, 'is_admin')
+      .then((ok) => setIsAdmin(ok === true))
+      .catch(() => setIsAdmin(false));
+  }, [myId]);
 
   const saveSession = async (sess) => {
     currentToken = sess.access_token;
@@ -987,6 +2474,11 @@ function AppContent() {
   };
 
   const logout = async () => {
+    try {
+      if (pushControl.clear) await pushControl.clear();
+    } catch (e) {
+      // ignore
+    }
     try {
       if (currentToken) await authFetch('/logout', null, currentToken);
     } catch (e) {
@@ -1772,6 +3264,28 @@ function AppContent() {
     }
   };
 
+  const confirmDelete = (video, admin) => {
+    Alert.alert(
+      admin ? 'Supprimer (admin)' : 'Supprimer ma vidéo',
+      'Cette vidéo sera supprimée définitivement, avec ses commentaires et ses J’aime.',
+      [
+        { text: 'Annuler', style: 'cancel' },
+        {
+          text: 'Supprimer',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await removeVideo(video, admin, ensureToken);
+              setRemote((r) => r.filter((v) => v.id !== video.id));
+            } catch (e) {
+              Alert.alert('Erreur', e.message);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const openReport = (type, id) => {
     setMenuVideo(null);
     setReportTarget({ type: type, id: String(id) });
@@ -1809,6 +3323,8 @@ function AppContent() {
     if (!token || !myId) return;
     const id = video.id;
     const liked = !!myLikes[id];
+    // one reaction per user: the heart replaces an emoji
+    if (!liked) writeReaction(id, null, myId, ensureToken);
     setMyLikes((p) => ({ ...p, [id]: !liked }));
     setStats((p) => {
       const cur = p[id] || { likes: 0, comments: 0 };
@@ -1832,6 +3348,17 @@ function AppContent() {
       }
     } catch (e) {
       // will resync on next launch
+    }
+  };
+
+  // a double tap only adds a like, it never removes or repeats it
+  const likeOnce = async (video) => {
+    if (myLikes[video.id] || likingNow[video.id]) return;
+    likingNow[video.id] = true;
+    try {
+      await toggleLike(video);
+    } finally {
+      delete likingNow[video.id];
     }
   };
 
@@ -1972,16 +3499,12 @@ function AppContent() {
 
         <View style={styles.headerIcons}>
           <TouchableOpacity onPress={() => setActiveTab('Follow')}>
-            <Text style={styles.headerIcon}>🔍</Text>
+            <Ionicons name="search-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => setActiveTab('Chat')}>
-            <Text style={styles.headerIcon}>🔔</Text>
-            {totalUnread > 0 ? (
-              <View style={styles.bellBadge}>
-                <Text style={styles.badgeText}>{totalUnread > 9 ? '9+' : totalUnread}</Text>
-              </View>
-            ) : null}
+          <TouchableOpacity onPress={() => openHub('ads')}>
+            <Ionicons name="megaphone-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
+          <NotesBell myId={myId} ensureToken={ensureToken} openChat={openChat} />
           <TouchableOpacity
             style={styles.headerAvatar}
             onPress={() => setActiveTab('Profile')}
@@ -2032,9 +3555,10 @@ function AppContent() {
         style={[styles.video, { backgroundColor: video.color, height: pageHeight }]}
       >
         {video.url && Math.abs(index - currentIndex) <= 1 && (
-          <VideoPlayer
+          <TapVideo
             url={video.url}
             active={index === currentIndex && activeTab === 'Home'}
+            onDoubleTap={() => likeOnce(video)}
           />
         )}
 
@@ -2045,7 +3569,7 @@ function AppContent() {
           </View>
         )}
 
-        <View style={styles.bottomShade} />
+        <View style={styles.bottomShade} pointerEvents="none" />
 
         <View style={styles.videoInfo}>
           <View style={styles.userRow}>
@@ -2074,11 +3598,18 @@ function AppContent() {
             style={styles.avatarWrap}
             onPress={() => openUser(video.user_id, video.user)}
           >
-            <View style={styles.avatar}>
-              <Text style={styles.avatarLetter}>
-                {(video.user || '?').charAt(0).toUpperCase()}
-              </Text>
-            </View>
+            <LinearGradient
+              colors={['#F9CE34', '#EE2A7B', '#6228D7']}
+              start={{ x: 0, y: 1 }}
+              end={{ x: 1, y: 0 }}
+              style={{ width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <View style={[styles.avatar, { width: 54, height: 54, borderRadius: 27, borderWidth: 3, borderColor: '#0A0612' }]}>
+                <Text style={styles.avatarLetter}>
+                  {(video.user || '?').charAt(0).toUpperCase()}
+                </Text>
+              </View>
+            </LinearGradient>
             {showFollow && !isFollowed && (
               <TouchableOpacity
                 style={styles.avatarPlus}
@@ -2089,39 +3620,42 @@ function AppContent() {
             )}
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.action} onPress={() => toggleLike(video)}>
-            <Text style={styles.actionIcon}>{myLikes[video.id] ? '❤️' : '🤍'}</Text>
-            <Text style={styles.actionText}>{formatCount(c.likes)}</Text>
-          </TouchableOpacity>
+          <ReactionButton
+            video={video}
+            liked={!!myLikes[video.id]}
+            likes={c.likes}
+            myId={myId}
+            ensureToken={ensureToken}
+            toggleLike={toggleLike}
+          />
 
           <TouchableOpacity style={styles.action} onPress={() => openComments(video)}>
-            <Text style={styles.actionIcon}>💬</Text>
+            <Ionicons name="chatbubble-outline" size={30} color="#FFFFFF" style={styles.iconShadow} />
             <Text style={styles.actionText}>{formatCount(c.comments)}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={styles.action} onPress={() => shareVideo(video)}>
-            <Text style={styles.actionIcon}>↗️</Text>
+            <Ionicons name="paper-plane-outline" size={28} color="#FFFFFF" style={styles.iconShadow} />
             <Text style={styles.actionText}>{t('share')}</Text>
           </TouchableOpacity>
 
           {showFollow && (
             <TouchableOpacity style={styles.action} onPress={() => setMenuVideo(video)}>
-              <Text style={styles.actionIcon}>⋯</Text>
+              <Ionicons name="ellipsis-horizontal" size={26} color="#FFFFFF" style={styles.iconShadow} />
             </TouchableOpacity>
           )}
 
           <View style={styles.railDivider} />
 
           {[
-            ['📡', 'LIVE', () => setActiveTab('Live'), '#FF2D55'],
-            ['💬', 'CHAT', () => setActiveTab('Chat'), '#7DD3FC'],
-            ['👥', 'ROOMS', () => openHub('rooms'), '#86EFAC'],
-            ['📣', 'ADS', () => openHub('ads'), '#FCD34D'],
-            ['🏆', 'REWARDS', () => openHub('rewards'), '#FBBF24'],
+            ['radio', 'LIVE', () => setActiveTab('Live'), '#FF2D55'],
+            ['chatbubbles-outline', 'CHAT', () => setActiveTab('Chat'), '#7DD3FC'],
+            ['people-outline', 'ROOMS', () => openHub('rooms'), '#86EFAC'],
+            ['flash', 'BATTLE', () => battleControl.hub && battleControl.hub(), '#F472B6'],
+            ['trophy-outline', 'REWARDS', () => openHub('rewards'), '#FBBF24'],
           ].map(([icon, label, fn, color]) => (
-            <TouchableOpacity key={label} style={styles.shortcut} onPress={fn}>
-              <Text style={styles.shortcutIcon}>{icon}</Text>
-              <Text style={[styles.shortcutText, { color: color }]}>{label}</Text>
+            <TouchableOpacity key={label} style={styles.glassBtn} onPress={fn}>
+              <Ionicons name={icon} size={20} color={color} />
             </TouchableOpacity>
           ))}
         </View>
@@ -2813,53 +4347,30 @@ function AppContent() {
               </View>
 
               <Text style={{ color: 'white', marginTop: 30 }}>{t('myVideos')}</Text>
-              <Text style={{ color: '#999999', marginTop: 10 }}>
-                {remote.length > 0 ? t('videosInFeed') : t('videosWillAppear')}
-              </Text>
-
-              <Text style={{ color: 'white', marginTop: 30 }}>{t('blockedList')}</Text>
-              {Object.keys(blocked).filter((k) => blocked[k]).length === 0 ? (
-                <Text style={{ color: '#999999', marginTop: 10 }}>{t('noBlocked')}</Text>
+              {remote.filter((v) => v.user_id === myId).length === 0 ? (
+                <Text style={{ color: '#999999', marginTop: 10 }}>{t('videosWillAppear')}</Text>
               ) : (
-                Object.keys(blocked)
-                  .filter((k) => blocked[k])
-                  .map((bid) => {
-                    const pe = people.find((x) => x.id === bid);
-                    return (
-                      <View key={bid} style={[styles.creatorRow, { alignSelf: 'stretch' }]}>
-                        <Text style={styles.creatorName}>
-                          @{pe ? pe.username : bid.slice(0, 8)}
-                        </Text>
-                        <TouchableOpacity
-                          style={styles.followPill}
-                          onPress={() => unblockUser(bid)}
-                        >
-                          <Text style={styles.followPillText}>{t('unblock')}</Text>
-                        </TouchableOpacity>
-                      </View>
-                    );
-                  })
+                remote
+                  .filter((v) => v.user_id === myId)
+                  .map((v) => (
+                    <View key={v.id} style={[styles.creatorRow, { alignSelf: 'stretch' }]}>
+                      <Text style={styles.creatorName} numberOfLines={1}>
+                        🎬 {v.description || v.id}
+                      </Text>
+                      <TouchableOpacity style={styles.followPill} onPress={() => confirmDelete(v, false)}>
+                        <Text style={styles.followPillText}>🗑</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))
               )}
 
-              <Text style={{ color: 'white', marginTop: 30 }}>{t('language')}</Text>
-              <View style={styles.langRow}>
-                {[
-                  ['fr', 'Français'],
-                  ['ar', 'العربية'],
-                  ['en', 'English'],
-                ].map(([code, label]) => (
-                  <TouchableOpacity
-                    key={code}
-                    style={[styles.langBtn, lang === code && styles.langBtnActive]}
-                    onPress={() => changeLang(code)}
-                  >
-                    <Text style={styles.langText}>{label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <TouchableOpacity style={styles.logoutBtn} onPress={logout}>
-                <Text style={styles.logoutText}>{t('logout')}</Text>
+              <TouchableOpacity
+                style={[styles.logoutBtn, { marginTop: 30 }]}
+                onPress={() => setSettingsOpen(true)}
+              >
+                <Text style={styles.logoutText}>
+                  ⚙️ {lang === 'ar' ? 'الإعدادات' : lang === 'en' ? 'Settings' : 'Paramètres'}
+                </Text>
               </TouchableOpacity>
             </View>
           )}
@@ -3037,28 +4548,44 @@ function AppContent() {
       <Modal
         visible={liveSession !== null}
         animationType="slide"
+        statusBarTranslucent
         onRequestClose={leaveLive}
       >
-        <KeyboardAvoidingView
-          style={[styles.container, { paddingTop: insets.top }]}
-          behavior="padding"
-        >
-          <View style={{ flex: 1 }}>
+        <KeyboardAvoidingView style={{ flex: 1, backgroundColor: '#000000' }} behavior="padding">
+          <View style={{ flex: 1, marginBottom: -(insets.bottom + 64) }}>
             {liveSession ? (
               <LiveStage
                 serverUrl={LIVEKIT_URL}
                 token={liveSession.token}
                 publish={liveSession.publish}
+                topOffset={insets.top + 58}
               />
             ) : null}
 
-            <View style={styles.liveTop} pointerEvents="box-none">
-              <View style={styles.liveChip}>
-                <Text style={styles.liveChipText}>LIVE</Text>
+            <View
+              pointerEvents="box-none"
+              style={{ position: 'absolute', top: 0, left: 0, right: 0,
+                paddingTop: insets.top + 8, paddingHorizontal: 12,
+                flexDirection: 'row', alignItems: 'center' }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', borderRadius: 24,
+                  backgroundColor: 'rgba(0,0,0,0.4)', padding: 4, paddingRight: 10 }}>
+                  <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: '#A855F7',
+                    alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+                      {liveSession ? String(liveSession.live.host_name || '?').charAt(0).toUpperCase() : ''}
+                    </Text>
+                  </View>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700', marginHorizontal: 8, maxWidth: 140 }}
+                    numberOfLines={1}>
+                    {liveSession ? liveSession.live.host_name : ''}
+                  </Text>
+                  <View style={styles.liveChip}>
+                    <Text style={styles.liveChipText}>LIVE</Text>
+                  </View>
+                </View>
               </View>
-              <Text style={styles.liveHost}>
-                @{liveSession ? liveSession.live.host_name : ''}
-              </Text>
               <TouchableOpacity style={styles.liveCloseBtn} onPress={leaveLive}>
                 <Text style={styles.liveClose}>
                   {liveSession && liveSession.publish ? t('endLive') : '✕'}
@@ -3066,10 +4593,14 @@ function AppContent() {
               </TouchableOpacity>
             </View>
 
-            <View style={styles.liveChat} pointerEvents="box-none">
+            <View
+              pointerEvents="box-none"
+              style={{ position: 'absolute', left: 12, right: 90, bottom: insets.bottom + 64 + 8,
+                maxHeight: '38%', justifyContent: 'flex-end' }}
+            >
               {liveMsgs
                 .filter((m) => !blocked[m.user_id])
-                .slice(-6)
+                .slice(-7)
                 .map((m) => (
                   <Text key={m.id} style={styles.liveMsg}>
                     <Text style={{ fontWeight: 'bold', color: '#D8B4FE' }}>@{m.username} </Text>
@@ -3077,23 +4608,77 @@ function AppContent() {
                   </Text>
                 ))}
             </View>
+
+            {liveSession && !liveSession.publish ? (
+              <View style={{ position: 'absolute', right: 12, bottom: insets.bottom + 64 + 8, alignItems: 'center' }}>
+                <TouchableOpacity
+                  onPress={() => heartControl.fire && heartControl.fire()}
+                  style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(0,0,0,0.4)',
+                    alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}
+                >
+                  <Text style={{ fontSize: 26 }}>❤️</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() =>
+                    Share.share({ message: 'Regarde ' + liveSession.live.host_name + ' en direct sur VYRA !' })
+                  }
+                  style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(0,0,0,0.4)',
+                    alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Text style={{ fontSize: 24 }}>↗️</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+            <HeartRain />
           </View>
 
-          <View style={[styles.chatInputRow, { paddingBottom: insets.bottom + 10 }]}>
+          <View style={{ height: insets.bottom + 64, flexDirection: 'row', alignItems: 'center',
+            paddingHorizontal: 12, paddingBottom: insets.bottom }}>
             <TextInput
-              style={styles.commentInput}
+              style={{ flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, color: '#FFFFFF',
+                backgroundColor: 'rgba(0,0,0,0.45)' }}
               placeholder={t('liveMsgPlaceholder')}
-              placeholderTextColor="#777777"
+              placeholderTextColor="#BBBBBB"
               value={liveText}
               onChangeText={setLiveText}
               maxLength={200}
             />
-            <TouchableOpacity style={styles.sendBtn} onPress={sendLiveMsg}>
-              <Text style={styles.sendBtnText}>{t('send')}</Text>
+            <TouchableOpacity
+              onPress={sendLiveMsg}
+              style={{ width: 44, height: 44, borderRadius: 22, marginLeft: 8, backgroundColor: '#A855F7',
+                alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 18 }}>➤</Text>
             </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      <PushSetup myId={myId} ensureToken={ensureToken} />
+      <BattleLayer myId={myId} ensureToken={ensureToken} />
+
+      <SettingsLayer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        lang={lang}
+        changeLang={changeLang}
+        blocked={blocked}
+        people={people}
+        unblockUser={unblockUser}
+        logout={logout}
+        myId={myId}
+        myName={myName}
+        ensureToken={ensureToken}
+        isAdmin={isAdmin}
+        openAdmin={() => {
+          setSettingsOpen(false);
+          setAdminOpen(true);
+        }}
+        mine={remote.filter((v) => v.user_id === myId)}
+      />
+      <AdminLayer open={adminOpen} onClose={() => setAdminOpen(false)} ensureToken={ensureToken} />
+
+      <CallLayer myId={myId} peer={chatWith} ensureToken={ensureToken} getToken={getLiveToken} />
 
       <Modal
         visible={chatWith !== null}
@@ -3117,6 +4702,12 @@ function AppContent() {
               <Text style={styles.chatBack}>‹</Text>
             </TouchableOpacity>
             <Text style={styles.chatTitle}>@{chatWith ? chatWith.username : ''}</Text>
+            <TouchableOpacity onPress={() => callControl.start('voice')} style={{ paddingHorizontal: 10 }}>
+              <Text style={{ fontSize: 22 }}>📞</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => callControl.start('video')} style={{ paddingHorizontal: 10 }}>
+              <Text style={{ fontSize: 22 }}>📹</Text>
+            </TouchableOpacity>
             <TouchableOpacity
               onPress={() => chatWith && openReport('user', chatWith.id)}
             >
@@ -3213,6 +4804,30 @@ function AppContent() {
                 <Text style={styles.menuText}>{t('blockUser')}</Text>
               </TouchableOpacity>
             ) : null}
+            {menuVideo && String(menuVideo.id).startsWith('r') && menuVideo.user_id === myId ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const v = menuVideo;
+                  setMenuVideo(null);
+                  confirmDelete(v, false);
+                }}
+              >
+                <Text style={[styles.menuText, { color: '#EF4444' }]}>🗑 Supprimer ma vidéo</Text>
+              </TouchableOpacity>
+            ) : null}
+            {menuVideo && String(menuVideo.id).startsWith('r') && isAdmin && menuVideo.user_id !== myId ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const v = menuVideo;
+                  setMenuVideo(null);
+                  confirmDelete(v, true);
+                }}
+              >
+                <Text style={[styles.menuText, { color: '#EF4444' }]}>🛡️ Supprimer (admin)</Text>
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity style={styles.menuItem} onPress={() => setMenuVideo(null)}>
               <Text style={[styles.menuText, { color: '#999999' }]}>{t('cancel')}</Text>
             </TouchableOpacity>
@@ -3307,7 +4922,7 @@ function AppContent() {
                   end={{ x: 1, y: 1 }}
                   style={styles.navPlus}
                 >
-                  <Text style={styles.navPlusText}>＋</Text>
+                  <Ionicons name="add" size={28} color="#FFFFFF" />
                 </LinearGradient>
               </TouchableOpacity>
             );
@@ -3319,7 +4934,11 @@ function AppContent() {
               style={styles.navItem}
               onPress={() => setActiveTab(key)}
             >
-              <Text style={[styles.navIcon, active && styles.navIconActive]}>{icon}</Text>
+              <Ionicons
+                name={NAV_ICONS[key] + (active ? '' : '-outline')}
+                size={25}
+                color={active ? '#FFFFFF' : '#8E8E93'}
+              />
               <Text style={[styles.navText, active && styles.activeNav]}>{t(label)}</Text>
             </TouchableOpacity>
           );
@@ -3495,7 +5114,7 @@ const styles = StyleSheet.create({
     right: 10,
     bottom: 20,
     alignItems: 'center',
-    gap: 11,
+    gap: 13,
   },
 
   avatarWrap: {
@@ -3552,6 +5171,26 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 3,
     fontWeight: '600',
+    textShadowColor: 'rgba(0,0,0,0.6)',
+    textShadowRadius: 4,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+
+  iconShadow: {
+    textShadowColor: 'rgba(0,0,0,0.5)',
+    textShadowRadius: 6,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+
+  glassBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
   },
 
   bottomBar: {
@@ -4339,9 +5978,9 @@ const styles = StyleSheet.create({
   },
 
   navPlus: {
-    width: 62,
-    height: 40,
-    borderRadius: 20,
+    width: 56,
+    height: 38,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },

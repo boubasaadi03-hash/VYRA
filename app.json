@@ -8,10 +8,20 @@
     "icon": "./icon.png",
     "plugins": [
       "@livekit/react-native-expo-plugin",
-      "@config-plugins/react-native-webrtc"
+      "@config-plugins/react-native-webrtc",
+      [
+        "expo-notifications",
+        {
+          "color": "#A855F7",
+          "sounds": [
+            "./assets/ring.wav"
+          ]
+        }
+      ]
     ],
     "android": {
       "package": "com.saadi.vyra",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./adaptive-icon.png",
         "backgroundColor": "#080808"
