@@ -807,7 +807,67 @@ function RoomView({ kind }) {
   );
 }
 
-function RoomStage({ serverUrl, token, kind, mic, cam }) {
+// 1:1 video call: two halves (top / bottom) or one full screen
+function CallView({ focus, onFocus }) {
+  const cams = useTracks([Track.Source.Camera]).filter((tr) => isTrackReference(tr));
+  const remote = cams.find((tr) => !tr.participant.isLocal);
+  const local = cams.find((tr) => tr.participant.isLocal);
+
+  const video = (tr, mine) =>
+    tr ? (
+      <VideoTrack trackRef={tr} style={StyleSheet.absoluteFill} objectFit="cover" mirror={mine} />
+    ) : (
+      <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
+        <ActivityIndicator color="#A855F7" size="large" />
+      </View>
+    );
+  const label = (tr, mine) => (
+    <Text style={{ position: 'absolute', left: 10, bottom: 10, color: '#FFFFFF', fontWeight: '700',
+      backgroundColor: 'rgba(0,0,0,0.45)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
+      {mine ? 'Moi' : tr && tr.participant.name ? '@' + tr.participant.name : '...'}
+    </Text>
+  );
+
+  if (!focus) {
+    return (
+      <View style={{ flex: 1 }}>
+        <TouchableOpacity activeOpacity={1} style={{ flex: 1, backgroundColor: '#111111', overflow: 'hidden' }}
+          onPress={() => onFocus('remote')}>
+          {video(remote, false)}
+          {label(remote, false)}
+        </TouchableOpacity>
+        <View style={{ height: 3, backgroundColor: '#000000' }} />
+        <TouchableOpacity activeOpacity={1} style={{ flex: 1, backgroundColor: '#111111', overflow: 'hidden' }}
+          onPress={() => onFocus('local')}>
+          {video(local, true)}
+          {label(local, true)}
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const bigIsRemote = focus === 'remote';
+  const big = bigIsRemote ? remote : local;
+  const small = bigIsRemote ? local : remote;
+  return (
+    <View style={{ flex: 1, backgroundColor: '#111111', overflow: 'hidden' }}>
+      <TouchableOpacity activeOpacity={1} style={StyleSheet.absoluteFill} onPress={() => onFocus(null)}>
+        {video(big, !bigIsRemote)}
+        {label(big, !bigIsRemote)}
+      </TouchableOpacity>
+      <TouchableOpacity
+        activeOpacity={1}
+        onPress={() => onFocus(bigIsRemote ? 'local' : 'remote')}
+        style={{ position: 'absolute', top: 12, right: 12, width: 110, height: 150, borderRadius: 14,
+          overflow: 'hidden', borderWidth: 2, borderColor: '#FFFFFF', backgroundColor: '#222222' }}
+      >
+        {video(small, bigIsRemote)}
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+function RoomStage({ serverUrl, token, kind, mic, cam, callMode, callFocus, onFocus }) {
   useEffect(() => {
     (async () => {
       try {
@@ -834,7 +894,7 @@ function RoomStage({ serverUrl, token, kind, mic, cam }) {
       video={kind === 'video' ? cam : false}
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
-      <RoomView kind={kind} />
+      {callMode ? <CallView focus={callFocus} onFocus={onFocus} /> : <RoomView kind={kind} />}
     </LiveKitRoom>
   );
 }
@@ -1272,6 +1332,7 @@ const callControl = { start: null };
 function CallLayer({ myId, peer, ensureToken, getToken }) {
   const [call, setCall] = useState(null);
   const [mic, setMic] = useState(true);
+  const [focus, setFocus] = useState(null);
   const live = useRef({});
   const starting = useRef(false);
   live.current = { call, ensureToken, getToken };
@@ -1358,6 +1419,9 @@ function CallLayer({ myId, peer, ensureToken, getToken }) {
   checkRef.current = check;
   const callId = call ? call.row.id : null;
   useEffect(() => {
+    setFocus(null);
+  }, [callId]);
+  useEffect(() => {
     if (!myId) return;
     let running = false;
     const timer = setInterval(async () => {
@@ -1407,30 +1471,41 @@ function CallLayer({ myId, peer, ensureToken, getToken }) {
 
   return (
     <Modal visible animationType="slide" onRequestClose={() => finish(call)}>
-      <View style={{ flex: 1, backgroundColor: '#080808', paddingVertical: 48 }}>
-        <Text style={{ color: '#FFFFFF', fontSize: 24, textAlign: 'center' }}>@{call.name}</Text>
-        <Text style={{ color: '#AAAAAA', textAlign: 'center', marginTop: 8 }}>
-          {incoming
-            ? (call.row.kind === 'video' ? 'Appel vidéo entrant…' : 'Appel vocal entrant…')
-            : call.token ? 'En communication' : 'Connexion…'}
-        </Text>
+      <View style={{ flex: 1, backgroundColor: '#080808', paddingTop: focus ? 36 : 48, paddingBottom: 24 }}>
+        {!focus || !call.token ? (
+          <View style={{ marginBottom: 8 }}>
+            <Text style={{ color: '#FFFFFF', fontSize: 24, textAlign: 'center' }}>@{call.name}</Text>
+            <Text style={{ color: '#AAAAAA', textAlign: 'center', marginTop: 8 }}>
+              {incoming
+                ? (call.row.kind === 'video' ? 'Appel vidéo entrant…' : 'Appel vocal entrant…')
+                : call.token ? 'En communication' : 'Connexion…'}
+            </Text>
+          </View>
+        ) : null}
         <View style={{ flex: 1 }}>
           {call.token ? (
             <RoomStage serverUrl={LIVEKIT_URL} token={call.token}
-              kind={call.row.kind} mic={mic} cam={true} />
+              kind={call.row.kind} mic={mic} cam={true}
+              callMode={call.row.kind === 'video'} callFocus={focus} onFocus={setFocus} />
           ) : null}
         </View>
-        <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 12 }}>
+          {call.row.kind === 'video' && call.token ? (
+            <TouchableOpacity onPress={() => setFocus(focus ? null : 'remote')}
+              style={[round('#333333'), { marginHorizontal: 12 }]}>
+              <Text style={{ fontSize: 26 }}>{focus ? '◫' : '⛶'}</Text>
+            </TouchableOpacity>
+          ) : null}
           {incoming ? (
             <TouchableOpacity onPress={accept} style={round('#16A34A')}>
               <Text style={{ fontSize: 28 }}>📞</Text>
             </TouchableOpacity>
           ) : (
-            <TouchableOpacity onPress={() => setMic(!mic)} style={round('#333333')}>
+            <TouchableOpacity onPress={() => setMic(!mic)} style={[round('#333333'), { marginHorizontal: 12 }]}>
               <Text style={{ fontSize: 28 }}>{mic ? '🎙️' : '🔇'}</Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity onPress={() => finish(call)} style={round('#DC2626')}>
+          <TouchableOpacity onPress={() => finish(call)} style={[round('#DC2626'), { marginHorizontal: 12 }]}>
             <Text style={{ fontSize: 28 }}>📵</Text>
           </TouchableOpacity>
         </View>
