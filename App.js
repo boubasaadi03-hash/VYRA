@@ -2492,6 +2492,8 @@ function AppContent() {
   const [liveBusy, setLiveBusy] = useState(false);
   const [liveError, setLiveError] = useState('');
   const [liveMsgs, setLiveMsgs] = useState([]);
+  const heartSeen = useRef(null);
+  const heartPending = useRef({ n: 0, timer: null });
   const [liveText, setLiveText] = useState('');
   const [rooms, setRooms] = useState([]);
   const [roomsKind, setRoomsKind] = useState('general');
@@ -3133,6 +3135,7 @@ function AppContent() {
       if (!Array.isArray(rows) || !rows[0]) throw new Error(t('errGeneric'));
       const lkToken = await getLiveToken(room, true);
       setLiveMsgs([]);
+      heartSeen.current = null;
       setLiveText('');
       setLiveSession({ live: rows[0], token: lkToken, publish: true });
     } catch (e) {
@@ -3148,6 +3151,7 @@ function AppContent() {
     try {
       const lkToken = await getLiveToken(live.room, false);
       setLiveMsgs([]);
+      heartSeen.current = null;
       setLiveText('');
       setLiveSession({ live: live, token: lkToken, publish: false });
     } catch (e) {
@@ -3181,7 +3185,19 @@ function AppContent() {
           '&order=created_at.desc&limit=40'
       );
       const rows = await res.json();
-      if (Array.isArray(rows)) setLiveMsgs(rows.reverse());
+      if (Array.isArray(rows)) {
+        setLiveMsgs(rows.reverse());
+        // hearts sent by other people float up on this screen too
+        let top = heartSeen.current === null ? 0 : heartSeen.current;
+        rows.forEach((m) => {
+          if (m.id > top) top = m.id;
+          if (heartSeen.current !== null && m.id > heartSeen.current && m.user_id !== myId && /^❤️\d*$/.test(m.content)) {
+            const n = Math.min(parseInt(m.content.slice(2) || '1', 10) || 1, 6);
+            for (let i = 0; i < n; i++) setTimeout(() => heartControl.fire && heartControl.fire(), i * 180);
+          }
+        });
+        heartSeen.current = top;
+      }
       if (!liveSession.publish) {
         const lr = await api(
           'lives?select=ended_at&id=eq.' + liveSession.live.id
@@ -3195,6 +3211,27 @@ function AppContent() {
     } catch (e) {
       // offline
     }
+  };
+
+  // a heart tap is shared with everybody in the live (at most one message per second)
+  const sendHeart = () => {
+    if (!liveSession || !myId) return;
+    heartPending.current.n = Math.min(heartPending.current.n + 1, 10);
+    if (heartPending.current.timer) return;
+    const liveId = liveSession.live.id;
+    heartPending.current.timer = setTimeout(async () => {
+      const n = heartPending.current.n;
+      heartPending.current = { n: 0, timer: null };
+      try {
+        await api('live_messages', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ live_id: liveId, user_id: myId, username: myName, content: '❤️' + n }),
+        });
+      } catch (e) {
+        // not sent
+      }
+    }, 900);
   };
 
   const sendLiveMsg = async () => {
@@ -4582,7 +4619,7 @@ function AppContent() {
             }
           >
             {roomMsgs
-              .filter((m) => !blocked[m.user_id])
+              .filter((m) => !blocked[m.user_id] && !/^❤️\d*$/.test(m.content))
               .map((m) => {
                 const mine = m.user_id === myId;
                 return (
@@ -4674,7 +4711,7 @@ function AppContent() {
                 maxHeight: '38%', justifyContent: 'flex-end' }}
             >
               {liveMsgs
-                .filter((m) => !blocked[m.user_id])
+                .filter((m) => !blocked[m.user_id] && !/^❤️\d*$/.test(m.content))
                 .slice(-7)
                 .map((m) => (
                   <Text key={m.id} style={styles.liveMsg}>
@@ -4687,7 +4724,10 @@ function AppContent() {
             {liveSession && !liveSession.publish ? (
               <View style={{ position: 'absolute', right: 12, bottom: insets.bottom + 64 + 8, alignItems: 'center' }}>
                 <TouchableOpacity
-                  onPress={() => heartControl.fire && heartControl.fire()}
+                  onPress={() => {
+                    if (heartControl.fire) heartControl.fire();
+                    sendHeart();
+                  }}
                   style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(0,0,0,0.4)',
                     alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}
                 >
