@@ -698,11 +698,11 @@ function HeartRain() {
   const counter = useRef(0);
 
   useEffect(() => {
-    heartControl.fire = () => {
+    heartControl.fire = (emoji) => {
       const id = counter.current++;
       const progress = new Animated.Value(0);
       const x = Math.random() * 50 - 25;
-      setHearts((list) => [...list.slice(-14), { id, progress, x }]);
+      setHearts((list) => [...list.slice(-14), { id, progress, x, e: emoji || '❤️' }]);
       Animated.timing(progress, { toValue: 1, duration: 1800, useNativeDriver: true }).start(() =>
         setHearts((list) => list.filter((h) => h.id !== id))
       );
@@ -727,7 +727,7 @@ function HeartRain() {
             ],
           }}
         >
-          ❤️
+          {h.e}
         </Animated.Text>
       ))}
     </View>
@@ -867,7 +867,7 @@ function CallView({ focus, onFocus }) {
   );
 }
 
-function RoomStage({ serverUrl, token, kind, mic, cam, callMode, callFocus, onFocus }) {
+function RoomStage({ serverUrl, token, kind, mic, cam, callMode, callFocus, onFocus, custom }) {
   useEffect(() => {
     (async () => {
       try {
@@ -894,7 +894,7 @@ function RoomStage({ serverUrl, token, kind, mic, cam, callMode, callFocus, onFo
       video={kind === 'video' ? cam : false}
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
-      {callMode ? <CallView focus={callFocus} onFocus={onFocus} /> : <RoomView kind={kind} />}
+      {custom ? custom : callMode ? <CallView focus={callFocus} onFocus={onFocus} /> : <RoomView kind={kind} />}
     </LiveKitRoom>
   );
 }
@@ -2573,6 +2573,302 @@ function FriendsLayer({ myId, ensureToken, openChat }) {
   );
 }
 
+// ---------- modern salon screen ----------
+const SALON_THEMES = {
+  violet: ['#1B0536', '#7C3AED'],
+  sunset: ['#3B0A1E', '#F97316'],
+  ocean: ['#04202F', '#0EA5E9'],
+  forest: ['#04241A', '#22C55E'],
+  rose: ['#3A0620', '#EC4899'],
+  night: ['#07070C', '#475569'],
+};
+const SALON_REACTIONS = ['❤️', '😂', '😍', '🔥', '👏', '👍'];
+const REACTION_RE = /^(❤️|😂|😍|🔥|👏|👍)\d*$/;
+const AVATAR_COLORS = ['#A855F7', '#EC4899', '#F97316', '#0EA5E9', '#22C55E', '#EAB308'];
+
+function SpeakingProbe({ onChange }) {
+  const useSpeak = LiveKitAll.useSpeakingParticipants;
+  const list = useSpeak ? useSpeak() : [];
+  const key = list.map((p) => p.identity).sort().join(',');
+  useEffect(() => {
+    onChange(list.map((p) => p.identity));
+  }, [key]);
+  return null;
+}
+
+function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, onLeave, blocked, top, bottom }) {
+  const [token, setToken] = useState(initialToken);
+  const [people, setPeople] = useState([]);
+  const [msgs, setMsgs] = useState([]);
+  const [text, setText] = useState('');
+  const [mic, setMic] = useState(true);
+  const [cam, setCam] = useState(true);
+  const [speaking, setSpeaking] = useState([]);
+  const lastRole = useRef(null);
+  const seen = useRef(null);
+  const pend = useRef({});
+
+  const voice = room.kind === 'voice';
+  const colors = SALON_THEMES[room.theme] || SALON_THEMES.violet;
+  const me = people.find((p) => p.id === myId);
+  const myRole = room.owner_id === myId ? 'host' : me ? me.role : 'listener';
+  const canSpeak = !voice || myRole === 'host' || myRole === 'speaker';
+  const onStage = people.filter((p) => p.role === 'host' || p.role === 'speaker');
+  const listeners = people.filter((p) => p.role === 'listener');
+  const hands = listeners.filter((p) => p.hand).length;
+
+  useEffect(() => {
+    dbRpc(ensureToken, 'room_enter', { p_room: room.id }).catch(() => {});
+    return () => {
+      dbRpc(ensureToken, 'room_leave', { p_room: room.id }).catch(() => {});
+    };
+  }, [room.id]);
+
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      try {
+        const rows = await dbRpc(ensureToken, 'room_people', { p_room: room.id });
+        if (!stop && Array.isArray(rows)) setPeople(rows);
+      } catch (e) {
+        // offline
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 3000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [room.id]);
+
+  // a new role (for example invited on stage) needs a fresh token
+  useEffect(() => {
+    if (!me) return;
+    if (lastRole.current && lastRole.current !== myRole && voice) {
+      getToken('room-' + room.id, true).then(setToken).catch(() => {});
+    }
+    lastRole.current = myRole;
+  }, [myRole, !!me]);
+
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      try {
+        const res = await api('room_messages?select=*&room_id=eq.' + room.id + '&order=created_at.desc&limit=60');
+        const rows = await res.json();
+        if (stop || !Array.isArray(rows)) return;
+        rows.reverse();
+        setMsgs(rows);
+        let top2 = seen.current === null ? 0 : seen.current;
+        rows.forEach((m) => {
+          if (m.id > top2) top2 = m.id;
+          if (seen.current !== null && m.id > seen.current && m.user_id !== myId && REACTION_RE.test(m.content)) {
+            const emoji = SALON_REACTIONS.find((e) => m.content.startsWith(e));
+            const n = Math.min(parseInt(m.content.slice(emoji.length) || '1', 10) || 1, 6);
+            for (let i = 0; i < n; i++) setTimeout(() => heartControl.fire && heartControl.fire(emoji), i * 180);
+          }
+        });
+        seen.current = top2;
+      } catch (e) {
+        // offline
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 2500);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [room.id]);
+
+  const post = (content) =>
+    api('room_messages', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({ room_id: room.id, user_id: myId, username: myName, content }),
+    }).catch(() => {});
+
+  const send = async () => {
+    const value = text.trim();
+    if (!value || !(await ensureToken())) return;
+    setText('');
+    await post(value);
+  };
+
+  const react = (emoji) => {
+    if (heartControl.fire) heartControl.fire(emoji);
+    const p = pend.current;
+    p[emoji] = Math.min((p[emoji] || 0) + 1, 10);
+    if (p.timer) return;
+    p.timer = setTimeout(async () => {
+      const batch = { ...pend.current };
+      pend.current = {};
+      await ensureToken();
+      for (const e of SALON_REACTIONS) {
+        if (batch[e]) await post(e + batch[e]);
+      }
+    }, 900);
+  };
+
+  const raise = () => dbRpc(ensureToken, 'room_hand', { p_room: room.id, p_on: !(me && me.hand) }).catch(() => {});
+
+  const setRole = (p, role) =>
+    dbRpc(ensureToken, 'room_set_role', { p_room: room.id, p_user: p.id, p_role: role }).catch((e) =>
+      Alert.alert('Salon', e.message)
+    );
+
+  const manage = (p) => {
+    if (myRole !== 'host' || p.id === myId) return;
+    const buttons = [];
+    if (p.role === 'listener') buttons.push({ text: '🎙️ Inviter sur scène', onPress: () => setRole(p, 'speaker') });
+    if (p.role === 'speaker') buttons.push({ text: '⬇️ Retirer de la scène', onPress: () => setRole(p, 'listener') });
+    buttons.push({ text: 'Annuler', style: 'cancel' });
+    Alert.alert('@' + p.name, undefined, buttons);
+  };
+
+  const face = (p, big) => {
+    const size = big ? 76 : 54;
+    const color = AVATAR_COLORS[(String(p.name || '?').charCodeAt(0) || 0) % AVATAR_COLORS.length];
+    const talking = speaking.includes(p.id);
+    return (
+      <TouchableOpacity key={p.id} onPress={() => manage(p)} activeOpacity={0.8}
+        style={{ alignItems: 'center', width: big ? 92 : 70, marginBottom: 14 }}>
+        <View style={{ width: size + 10, height: size + 10, borderRadius: (size + 10) / 2, alignItems: 'center',
+          justifyContent: 'center', borderWidth: 3,
+          borderColor: talking ? '#22C55E' : p.hand ? '#FACC15' : 'transparent' }}>
+          <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color,
+            alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: big ? 28 : 20 }}>
+              {String(p.name || '?').charAt(0).toUpperCase()}
+            </Text>
+          </View>
+        </View>
+        {p.hand ? <Text style={{ position: 'absolute', top: 0, right: big ? 8 : 4, fontSize: 18 }}>🙋</Text> : null}
+        {p.role === 'host' ? <Text style={{ position: 'absolute', bottom: 22, right: big ? 8 : 4, fontSize: 16 }}>👑</Text> : null}
+        <Text style={{ color: '#FFFFFF', marginTop: 2, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+          {p.name}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
+
+  const shown = msgs.filter((m) => !blocked[m.user_id] && !REACTION_RE.test(m.content)).slice(-6);
+  const pill = (color) => ({ backgroundColor: color, borderRadius: 24, paddingVertical: 10, paddingHorizontal: 14, marginRight: 8 });
+
+  return (
+    <LinearGradient colors={[colors[0], colors[0], colors[1]]} style={{ flex: 1 }}>
+      <KeyboardAvoidingView style={{ flex: 1, paddingTop: top + 6 }} behavior="padding">
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 }}>
+          <TouchableOpacity onPress={onLeave} style={pill('rgba(0,0,0,0.35)')}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>⌄ Quitter</Text>
+          </TouchableOpacity>
+          <View style={{ flex: 1 }} />
+          <Text style={{ color: '#FFFFFF', marginRight: 14 }}>👥 {people.length}</Text>
+          <TouchableOpacity
+            onPress={() => Share.share({ message: 'Rejoins le salon « ' + room.name + ' » sur VYRA ! 🎙️\n' + LEGAL_URL })}
+          >
+            <Ionicons name="share-outline" size={26} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
+
+        <Text style={{ color: '#FFFFFF', fontSize: 22, fontWeight: '800', paddingHorizontal: 16, marginTop: 10 }} numberOfLines={2}>
+          {room.name}
+        </Text>
+        <Text style={{ color: 'rgba(255,255,255,0.7)', paddingHorizontal: 16, marginTop: 2 }}>
+          {voice ? '🎙️ Salon audio' : '🎥 Salon vidéo'}{hands > 0 && myRole === 'host' ? '  ·  🙋 ' + hands : ''}
+        </Text>
+
+        <RoomStage
+          serverUrl={LIVEKIT_URL}
+          token={token}
+          kind={room.kind}
+          mic={canSpeak && mic}
+          cam={!voice && cam}
+          custom={
+            voice ? (
+              <SpeakingProbe onChange={setSpeaking} />
+            ) : (
+              <View style={{ height: 250, backgroundColor: '#000000', marginTop: 10 }}>
+                <RoomView kind="video" />
+                <SpeakingProbe onChange={setSpeaking} />
+              </View>
+            )
+          }
+        />
+
+        <ScrollView style={{ flexGrow: 0, maxHeight: voice ? '48%' : '22%' }} contentContainerStyle={{ padding: 16, paddingBottom: 4 }}>
+          {voice ? (
+            <>
+              <Text style={{ color: 'rgba(255,255,255,0.6)', fontWeight: '800', marginBottom: 10 }}>SUR SCÈNE</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{onStage.map((p) => face(p, true))}</View>
+              <Text style={{ color: 'rgba(255,255,255,0.6)', fontWeight: '800', marginVertical: 8 }}>
+                AUDITEURS · {listeners.length}
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{listeners.map((p) => face(p, false))}</View>
+            </>
+          ) : (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{people.map((p) => face(p, false))}</View>
+          )}
+        </ScrollView>
+
+        <View pointerEvents="none" style={{ flex: 1, justifyContent: 'flex-end', paddingHorizontal: 14, paddingBottom: 6 }}>
+          {shown.map((m) => (
+            <Text key={m.id} style={{ color: '#FFFFFF', marginTop: 3, backgroundColor: 'rgba(0,0,0,0.28)',
+              alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12 }}>
+              <Text style={{ fontWeight: '800', color: '#E9D5FF' }}>@{m.username} </Text>
+              {m.content}
+            </Text>
+          ))}
+        </View>
+        <View pointerEvents="none" style={{ position: 'absolute', right: 0, bottom: bottom + 130 }}>
+          <HeartRain />
+        </View>
+
+        <View style={{ flexDirection: 'row', paddingHorizontal: 14, marginBottom: 8 }}>
+          {SALON_REACTIONS.map((e) => (
+            <TouchableOpacity key={e} onPress={() => react(e)}
+              style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.3)',
+                alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
+              <Text style={{ fontSize: 22 }}>{e}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingBottom: bottom + 10 }}>
+          <TextInput
+            style={{ flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.35)' }}
+            placeholder="Dis quelque chose…"
+            placeholderTextColor="#CCCCCC"
+            value={text}
+            onChangeText={setText}
+            maxLength={200}
+          />
+          <TouchableOpacity onPress={send} style={[pill('#A855F7'), { marginLeft: 8, marginRight: 0 }]}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>➤</Text>
+          </TouchableOpacity>
+          {voice && !canSpeak ? (
+            <TouchableOpacity onPress={raise} style={[pill(me && me.hand ? '#EAB308' : '#333333'), { marginLeft: 8, marginRight: 0 }]}>
+              <Text style={{ fontSize: 20 }}>🙋</Text>
+            </TouchableOpacity>
+          ) : (
+            <>
+              <TouchableOpacity onPress={() => setMic(!mic)} style={[pill(mic ? '#16A34A' : '#7F1D1D'), { marginLeft: 8, marginRight: 0 }]}>
+                <Text style={{ fontSize: 20 }}>{mic ? '🎙️' : '🔇'}</Text>
+              </TouchableOpacity>
+              {!voice ? (
+                <TouchableOpacity onPress={() => setCam(!cam)} style={[pill(cam ? '#16A34A' : '#7F1D1D'), { marginLeft: 8, marginRight: 0 }]}>
+                  <Text style={{ fontSize: 20 }}>{cam ? '🎥' : '🚫'}</Text>
+                </TouchableOpacity>
+              ) : null}
+            </>
+          )}
+        </View>
+      </KeyboardAvoidingView>
+    </LinearGradient>
+  );
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState('Home');
   const [activeFeed, setActiveFeed] = useState('forYou');
@@ -2618,6 +2914,7 @@ function AppContent() {
   const [roomMsgs, setRoomMsgs] = useState([]);
   const [roomText, setRoomText] = useState('');
   const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomTheme, setNewRoomTheme] = useState('violet');
   const [newRoomCode, setNewRoomCode] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [roomBusy, setRoomBusy] = useState(false);
@@ -3036,6 +3333,7 @@ function AppContent() {
           name: name,
           code: roomsKind === 'private' ? code : null,
           owner_id: myId,
+          theme: newRoomTheme,
         }),
       });
       const rows = await res.json();
@@ -4172,6 +4470,19 @@ function AppContent() {
                   onChangeText={setNewRoomName}
                   maxLength={40}
                 />
+                {roomsKind !== 'private' ? (
+                  <View style={{ flexDirection: 'row', marginTop: 12 }}>
+                    {Object.keys(SALON_THEMES).map((key) => (
+                      <TouchableOpacity key={key} onPress={() => setNewRoomTheme(key)} style={{ marginRight: 10 }}>
+                        <LinearGradient
+                          colors={SALON_THEMES[key]}
+                          style={{ width: 38, height: 38, borderRadius: 19, borderWidth: 3,
+                            borderColor: newRoomTheme === key ? '#FFFFFF' : 'transparent' }}
+                        />
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : null}
                 {roomsKind === 'private' ? (
                   <TextInput
                     style={styles.input}
@@ -4671,7 +4982,32 @@ function AppContent() {
       </Modal>
 
       <Modal
-        visible={roomOpen !== null}
+        visible={roomOpen !== null && !!roomOpen.token}
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={leaveRoom}
+      >
+        {roomOpen && roomOpen.token ? (
+          <SalonScreen
+            key={roomOpen.room.id}
+            room={roomOpen.room}
+            initialToken={roomOpen.token}
+            myId={myId}
+            myName={myName}
+            ensureToken={ensureToken}
+            getToken={getLiveToken}
+            onLeave={leaveRoom}
+            blocked={blocked}
+            top={insets.top}
+            bottom={insets.bottom}
+          />
+        ) : (
+          <View />
+        )}
+      </Modal>
+
+      <Modal
+        visible={roomOpen !== null && !roomOpen.token}
         animationType="slide"
         onRequestClose={leaveRoom}
       >
