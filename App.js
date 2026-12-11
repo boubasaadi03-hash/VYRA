@@ -680,6 +680,25 @@ function GlassesButton() {
 
 const useLiveParticipants = LiveKitAll.useParticipants;
 
+function LiveTimer({ since }) {
+  const t = Date.parse(since);
+  const valid = t && Date.now() - t > -5000 && Date.now() - t < 86400000;
+  const start = useRef(valid ? t : Date.now());
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const sec = Math.max(0, Math.floor((now - start.current) / 1000));
+  const pad = (n) => String(n).padStart(2, '0');
+  const h = Math.floor(sec / 3600);
+  return (
+    <Text style={{ color: '#FFFFFF', fontWeight: '700', marginLeft: 8 }}>
+      {h > 0 ? h + ':' : ''}{pad(Math.floor((sec % 3600) / 60))}:{pad(sec % 60)}
+    </Text>
+  );
+}
+
 function ViewerCount({ top }) {
   const list = useLiveParticipants ? useLiveParticipants() : [];
   const viewers = Math.max(list.length - 1, 0);
@@ -2603,12 +2622,14 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
   const [text, setText] = useState('');
   const [mic, setMic] = useState(true);
   const [cam, setCam] = useState(true);
+  const [bigVideo, setBigVideo] = useState(false);
   const [speaking, setSpeaking] = useState([]);
   const lastRole = useRef(null);
   const seen = useRef(null);
   const pend = useRef({});
 
   const voice = room.kind === 'voice';
+  const videoH = Math.round(Dimensions.get('window').height * (bigVideo ? 0.72 : 0.5));
   const colors = SALON_THEMES[room.theme] || SALON_THEMES.violet;
   const me = people.find((p) => p.id === myId);
   const myRole = room.owner_id === myId ? 'host' : me ? me.role : 'listener';
@@ -2789,15 +2810,17 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
             voice ? (
               <SpeakingProbe onChange={setSpeaking} />
             ) : (
-              <View style={{ height: 250, backgroundColor: '#000000', marginTop: 10 }}>
+              <TouchableOpacity activeOpacity={1} onPress={() => setBigVideo(!bigVideo)}
+                style={{ height: videoH, backgroundColor: '#000000', marginTop: 10 }}>
                 <RoomView kind="video" />
                 <SpeakingProbe onChange={setSpeaking} />
-              </View>
+              </TouchableOpacity>
             )
           }
         />
 
-        <ScrollView style={{ flexGrow: 0, maxHeight: voice ? '48%' : '22%' }} contentContainerStyle={{ padding: 16, paddingBottom: 4 }}>
+        {voice ? (
+        <ScrollView style={{ flexGrow: 0, maxHeight: '48%' }} contentContainerStyle={{ padding: 16, paddingBottom: 4 }}>
           {voice ? (
             <>
               <Text style={{ color: 'rgba(255,255,255,0.6)', fontWeight: '800', marginBottom: 10 }}>SUR SCÈNE</Text>
@@ -2807,10 +2830,9 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{listeners.map((p) => face(p, false))}</View>
             </>
-          ) : (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{people.map((p) => face(p, false))}</View>
-          )}
+          ) : null}
         </ScrollView>
+        ) : null}
 
         <View pointerEvents="none" style={{ flex: 1, justifyContent: 'flex-end', paddingHorizontal: 14, paddingBottom: 6 }}>
           {shown.map((m) => (
@@ -5152,6 +5174,9 @@ function AppContent() {
                   <View style={styles.liveChip}>
                     <Text style={styles.liveChipText}>LIVE</Text>
                   </View>
+                  {liveSession ? (
+                    <LiveTimer key={liveSession.live.id} since={liveSession.live.created_at} />
+                  ) : null}
                 </View>
               </View>
               <TouchableOpacity style={styles.liveCloseBtn} onPress={leaveLive}>
