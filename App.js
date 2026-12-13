@@ -2615,6 +2615,49 @@ function SpeakingProbe({ onChange }) {
   return null;
 }
 
+// camera tiles for the host and the guests invited on stage
+function StageGrid({ stage, height, speaking, myId, onManage }) {
+  const cams = useTracks([Track.Source.Camera]).filter((tr) => isTrackReference(tr));
+  const n = Math.max(stage.length, 1);
+  const cols = n === 1 ? 1 : n <= 4 ? 2 : 3;
+  const rows = Math.ceil(n / cols);
+  const color = (name) => AVATAR_COLORS[(String(name || '?').charCodeAt(0) || 0) % AVATAR_COLORS.length];
+  return (
+    <View style={{ height, flexDirection: 'row', flexWrap: 'wrap', backgroundColor: '#000000' }}>
+      {stage.map((p) => {
+        const tr = cams.find((t) => t.participant.identity === p.id);
+        const talking = speaking.includes(p.id);
+        return (
+          <TouchableOpacity
+            key={p.id}
+            activeOpacity={0.9}
+            onPress={() => onManage(p)}
+            style={{ width: 100 / cols + '%', height: height / rows, overflow: 'hidden', backgroundColor: '#15151C',
+              borderWidth: talking ? 3 : 0.5, borderColor: talking ? '#22C55E' : '#000000' }}
+          >
+            {tr ? (
+              <VideoTrack trackRef={tr} style={StyleSheet.absoluteFill} objectFit="cover" mirror={p.id === myId} />
+            ) : (
+              <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
+                <View style={{ width: 74, height: 74, borderRadius: 37, backgroundColor: color(p.name),
+                  alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 30 }}>
+                    {String(p.name || '?').charAt(0).toUpperCase()}
+                  </Text>
+                </View>
+              </View>
+            )}
+            <Text style={{ position: 'absolute', left: 8, bottom: 8, color: '#FFFFFF', fontWeight: '700',
+              backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
+              {p.role === 'host' ? '👑 ' : ''}{p.name}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
 function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, onLeave, blocked, top, bottom }) {
   const [token, setToken] = useState(initialToken);
   const [people, setPeople] = useState([]);
@@ -2633,7 +2676,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
   const colors = SALON_THEMES[room.theme] || SALON_THEMES.violet;
   const me = people.find((p) => p.id === myId);
   const myRole = room.owner_id === myId ? 'host' : me ? me.role : 'listener';
-  const canSpeak = !voice || myRole === 'host' || myRole === 'speaker';
+  const canSpeak = myRole === 'host' || myRole === 'speaker';
   const onStage = people.filter((p) => p.role === 'host' || p.role === 'speaker');
   const listeners = people.filter((p) => p.role === 'listener');
   const hands = listeners.filter((p) => p.hand).length;
@@ -2666,7 +2709,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
   // a new role (for example invited on stage) needs a fresh token
   useEffect(() => {
     if (!me) return;
-    if (lastRole.current && lastRole.current !== myRole && voice) {
+    if (lastRole.current && lastRole.current !== myRole) {
       getToken('room-' + room.id, true).then(setToken).catch(() => {});
     }
     lastRole.current = myRole;
@@ -2805,16 +2848,20 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
           token={token}
           kind={room.kind}
           mic={canSpeak && mic}
-          cam={!voice && cam}
+          cam={!voice && canSpeak && cam}
           custom={
             voice ? (
               <SpeakingProbe onChange={setSpeaking} />
             ) : (
-              <TouchableOpacity activeOpacity={1} onPress={() => setBigVideo(!bigVideo)}
-                style={{ height: videoH, backgroundColor: '#000000', marginTop: 10 }}>
-                <RoomView kind="video" />
+              <View style={{ marginTop: 10 }}>
+                <StageGrid stage={onStage} height={videoH} speaking={speaking} myId={myId} onManage={manage} />
+                <TouchableOpacity onPress={() => setBigVideo(!bigVideo)}
+                  style={{ position: 'absolute', top: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.5)',
+                    borderRadius: 16, paddingHorizontal: 10, paddingVertical: 4 }}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 16 }}>{bigVideo ? '◫' : '⛶'}</Text>
+                </TouchableOpacity>
                 <SpeakingProbe onChange={setSpeaking} />
-              </TouchableOpacity>
+              </View>
             )
           }
         />
@@ -2832,6 +2879,38 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
             </>
           ) : null}
         </ScrollView>
+        ) : (
+          <View style={{ paddingTop: 8 }}>
+            <Text style={{ color: 'rgba(255,255,255,0.65)', fontWeight: '800', paddingHorizontal: 14, marginBottom: 4 }}>
+              {myRole === 'host' ? '🙋 DEMANDES ET SPECTATEURS' : 'SPECTATEURS'} · {listeners.length}
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14 }}>
+              {[...listeners].sort((a, b) => (b.hand ? 1 : 0) - (a.hand ? 1 : 0)).map((p) => (
+                <View key={p.id} style={{ alignItems: 'center' }}>
+                  {face(p, false)}
+                  {myRole === 'host' && p.hand ? (
+                    <TouchableOpacity onPress={() => setRole(p, 'speaker')}
+                      style={{ marginTop: -8, marginBottom: 8, backgroundColor: '#22C55E', borderRadius: 10,
+                        paddingHorizontal: 8, paddingVertical: 3 }}>
+                      <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 11 }}>Inviter</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ))}
+              {listeners.length === 0 ? (
+                <Text style={{ color: 'rgba(255,255,255,0.5)', paddingVertical: 14 }}>Personne ne regarde pour l’instant</Text>
+              ) : null}
+            </ScrollView>
+          </View>
+        )}
+
+        {!voice && hands > 0 ? (
+          <View style={{ paddingHorizontal: 14, paddingTop: 8 }}>
+            <Text style={{ color: '#FACC15', fontWeight: '800', marginBottom: 4 }}>🙋 VEULENT MONTER · {hands}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {listeners.filter((p) => p.hand).map((p) => face(p, false))}
+            </ScrollView>
+          </View>
         ) : null}
 
         <View pointerEvents="none" style={{ flex: 1, justifyContent: 'flex-end', paddingHorizontal: 14, paddingBottom: 6 }}>
@@ -2869,7 +2948,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
           <TouchableOpacity onPress={send} style={[pill('#A855F7'), { marginLeft: 8, marginRight: 0 }]}>
             <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>➤</Text>
           </TouchableOpacity>
-          {voice && !canSpeak ? (
+          {!canSpeak ? (
             <TouchableOpacity onPress={raise} style={[pill(me && me.hand ? '#EAB308' : '#333333'), { marginLeft: 8, marginRight: 0 }]}>
               <Text style={{ fontSize: 20 }}>🙋</Text>
             </TouchableOpacity>
