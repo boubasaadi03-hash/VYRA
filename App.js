@@ -1670,7 +1670,40 @@ function NotesBell({ myId, ensureToken, openChat }) {
 // battles between videos
 const battleControl = { hub: null, open: null };
 
-function BattleLayer({ myId, ensureToken }) {
+// two live cameras side by side for a duel
+function DuelTiles({ aId, bId, aName, bName, lead, onTap }) {
+  const cams = useTracks([Track.Source.Camera]).filter((tr) => isTrackReference(tr));
+  const tile = (id, name, side, color) => {
+    const tr = cams.find((c) => c.participant.identity === id);
+    return (
+      <TouchableOpacity activeOpacity={1} onPress={() => onTap(side)}
+        style={{ flex: 1, backgroundColor: '#12101C', borderWidth: 3, borderColor: lead === side ? color : 'transparent',
+          overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+        {tr ? (
+          <VideoTrack trackRef={tr} style={StyleSheet.absoluteFill} objectFit="cover" />
+        ) : (
+          <View style={{ alignItems: 'center' }}>
+            <ActivityIndicator color={color} />
+            <Text style={{ color: '#AAAAAA', marginTop: 8 }}>en attente…</Text>
+          </View>
+        )}
+        <View style={{ position: 'absolute', left: 6, bottom: 6, flexDirection: 'row', alignItems: 'center',
+          backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 }}>
+          <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>{lead === side ? '👑 ' : ''}@{name}</Text>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+  return (
+    <View style={{ flex: 1, flexDirection: 'row', backgroundColor: '#000000' }}>
+      {tile(aId, aName, 'a', '#EC4899')}
+      <View style={{ width: 2, backgroundColor: '#000000' }} />
+      {tile(bId, bName, 'b', '#3B82F6')}
+    </View>
+  );
+}
+
+function BattleLayer({ myId, ensureToken, getToken }) {
   const [view, setView] = useState(null);
   const [invites, setInvites] = useState([]);
   const [running, setRunning] = useState([]);
@@ -1684,6 +1717,7 @@ function BattleLayer({ myId, ensureToken }) {
   const [extra, setExtra] = useState({ a: 0, b: 0 });
   const [seconds, setSeconds] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [duelToken, setDuelToken] = useState(null);
   const pending = useRef({ a: 0, b: 0 });
   const endAt = useRef(0);
 
@@ -1734,9 +1768,30 @@ function BattleLayer({ myId, ensureToken }) {
       if (!b) return;
       if (b.status === 'invited') {
         if (b.opponent_id === myId) {
+          if (b.kind === 'live') {
+            await rpc('battle_accept_live', { p_battle: b.id });
+            await openBattle(b.id);
+            return;
+          }
           setPickFor({ mode: 'accept', battle: b });
           await startPick();
+        } else {
+          Alert.alert('Battle', 'En attente que ton adversaire accepte le défi…');
         }
+        return;
+      }
+      if (b.kind === 'live' && b.status === 'active') {
+        const people = await call('profiles?select=id,username&id=in.(' + b.challenger_id + ',' + b.opponent_id + ')');
+        const map = {};
+        people.forEach((p) => (map[p.id] = p.username));
+        setNames((old) => ({ ...old, ...map }));
+        const player = b.challenger_id === myId || b.opponent_id === myId;
+        setDuelToken(await getToken('battle-' + b.id, player));
+        pending.current = { a: 0, b: 0 };
+        setExtra({ a: 0, b: 0 });
+        setScore({ status: 'active', a: 0, b: 0, left: 0 });
+        setCur({ battle: b });
+        setView('watch');
         return;
       }
       if (b.status !== 'active' || !b.opponent_video) {
@@ -1768,13 +1823,20 @@ function BattleLayer({ myId, ensureToken }) {
     if (myId) openBattle(id);
   };
 
-  const challenge = async () => {
+  const challenge = async (mode) => {
     const name = nameInput.trim().replace(/^@/, '');
     if (!name) return;
     try {
       const rows = await call('profiles?select=id,username&username=eq.' + encodeURIComponent(name) + '&limit=1');
       if (!rows[0] || rows[0].id === myId) {
         Alert.alert('Battle', 'Utilisateur introuvable.');
+        return;
+      }
+      if (mode === 'live') {
+        await rpc('battle_create_live', { p_opponent: rows[0].id });
+        Alert.alert('Battle', 'Défi envoyé à @' + rows[0].username + ' 🎥\nQuand il accepte, ouvre la notification pour lancer le duel.');
+        setNameInput('');
+        loadHub();
         return;
       }
       setTarget({ id: rows[0].id, name: rows[0].username });
@@ -1856,6 +1918,7 @@ function BattleLayer({ myId, ensureToken }) {
   const close = () => {
     setView(null);
     setCur(null);
+    setDuelToken(null);
   };
   const dark = { flex: 1, backgroundColor: '#080808', paddingTop: 44 };
   const white = { color: '#FFFFFF' };
@@ -1886,6 +1949,109 @@ function BattleLayer({ myId, ensureToken }) {
               </TouchableOpacity>
             ))}
           </ScrollView>
+        </View>
+      </Modal>
+    );
+  }
+
+  if (view === 'watch' && cur && cur.battle.kind === 'live') {
+    const bt = cur.battle;
+    const a = score.a + extra.a;
+    const b = score.b + extra.b;
+    const total = Math.max(a + b, 1);
+    const isPlayer = bt.challenger_id === myId || bt.opponent_id === myId;
+    const finished = score.status === 'finished';
+    const lead = a === b ? null : a > b ? 'a' : 'b';
+    const aName = names[bt.challenger_id] || '...';
+    const bName = names[bt.opponent_id] || '...';
+    const boost = !finished && seconds > 0 && seconds <= 30;
+    const vote = (side) => {
+      if (isPlayer || finished) return;
+      pending.current[side] += 1;
+      setExtra((e) => ({ ...e, [side]: e[side] + 1 }));
+      if (heartControl.fire) heartControl.fire(side === 'a' ? '💖' : '💙');
+    };
+    return (
+      <Modal visible animationType="slide" statusBarTranslucent onRequestClose={close}>
+        <View style={{ flex: 1, backgroundColor: '#06030F', paddingTop: 40 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingBottom: 8 }}>
+            <Text style={[white, { flex: 1, fontSize: 18, fontWeight: '900', letterSpacing: 1 }]}>⚔️ VYRA BATTLE</Text>
+            <Text style={[white, { fontSize: 20, fontWeight: '800', marginRight: 14 }]}>
+              {finished ? 'Terminé' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')}
+            </Text>
+            <TouchableOpacity onPress={close}>
+              <Text style={[white, { fontSize: 24 }]}>✕</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ paddingHorizontal: 14 }}>
+            <View style={{ flexDirection: 'row', height: 22, borderRadius: 11, overflow: 'hidden', backgroundColor: '#222222' }}>
+              <View style={{ flex: a / total, backgroundColor: '#EC4899' }} />
+              <View style={{ flex: b / total, backgroundColor: '#3B82F6' }} />
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4, marginBottom: 6 }}>
+              <Text style={[white, { fontSize: 20, fontWeight: '900' }]}>{lead === 'a' ? '👑 ' : ''}{a}</Text>
+              {boost ? <Text style={{ color: '#FACC15', fontWeight: '900' }}>⚡ x2 · DERNIÈRES 30 s</Text> : null}
+              <Text style={[white, { fontSize: 20, fontWeight: '900' }]}>{b}{lead === 'b' ? ' 👑' : ''}</Text>
+            </View>
+          </View>
+
+          <View style={{ height: Math.round(Dimensions.get('window').height * 0.5) }}>
+            {duelToken ? (
+              <RoomStage
+                serverUrl={LIVEKIT_URL}
+                token={duelToken}
+                kind="video"
+                mic={isPlayer}
+                cam={isPlayer}
+                custom={
+                  <DuelTiles aId={bt.challenger_id} bId={bt.opponent_id} aName={aName} bName={bName}
+                    lead={lead} onTap={vote} />
+                }
+              />
+            ) : (
+              <ActivityIndicator color="#A855F7" style={{ marginTop: 60 }} />
+            )}
+          </View>
+
+          <View style={{ flex: 1, padding: 14, justifyContent: 'center' }}>
+            {isPlayer ? (
+              <Text style={{ color: '#AAAAAA', textAlign: 'center' }}>
+                Tu es en direct ! Les spectateurs te soutiennent avec des cœurs 💖
+              </Text>
+            ) : finished ? null : (
+              <View style={{ flexDirection: 'row' }}>
+                <TouchableOpacity onPress={() => vote('a')}
+                  style={{ flex: 1, backgroundColor: '#EC4899', borderRadius: 18, padding: 14, alignItems: 'center', marginRight: 8 }}>
+                  <Text style={{ fontSize: 26 }}>💖</Text>
+                  <Text style={[white, { fontWeight: '800' }]} numberOfLines={1}>@{aName}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => vote('b')}
+                  style={{ flex: 1, backgroundColor: '#3B82F6', borderRadius: 18, padding: 14, alignItems: 'center', marginLeft: 8 }}>
+                  <Text style={{ fontSize: 26 }}>💙</Text>
+                  <Text style={[white, { fontWeight: '800' }]} numberOfLines={1}>@{bName}</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+
+          <View pointerEvents="none" style={{ position: 'absolute', right: 0, bottom: 120 }}>
+            <HeartRain />
+          </View>
+
+          {finished ? (
+            <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(6,3,15,0.88)',
+              alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ fontSize: 80 }}>{a === b ? '🤝' : '👑'}</Text>
+              <Text style={[white, { fontSize: 26, fontWeight: '900', marginTop: 10 }]}>
+                {a === b ? 'Égalité !' : '@' + (a > b ? aName : bName) + ' gagne !'}
+              </Text>
+              <Text style={{ color: '#AAAAAA', marginTop: 8 }}>{a} – {b}</Text>
+              <TouchableOpacity onPress={close} style={[button('#A855F7'), { marginTop: 24 }]}>
+                <Text style={[white, { fontWeight: '800' }]}>Fermer</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
         </View>
       </Modal>
     );
@@ -1974,16 +2140,21 @@ function BattleLayer({ myId, ensureToken }) {
               value={nameInput}
               onChangeText={setNameInput}
             />
-            <TouchableOpacity onPress={challenge} style={[button('#A855F7'), { marginLeft: 8, justifyContent: 'center' }]}>
-              <Text style={[white, { fontWeight: '700' }]}>Défier</Text>
-            </TouchableOpacity>
+            <View style={{ marginLeft: 8, justifyContent: 'center' }}>
+              <TouchableOpacity onPress={() => challenge('live')} style={[button('#EC4899'), { marginBottom: 6 }]}>
+                <Text style={[white, { fontWeight: '800' }]}>🎥 En direct</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => challenge('video')} style={button('#7C3AED')}>
+                <Text style={[white, { fontWeight: '700' }]}>🎞️ Vidéo</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           <Text style={[white, { fontWeight: '700', marginBottom: 8 }]}>Invitations reçues</Text>
           {invites.length === 0 ? <Text style={{ color: '#888888', marginBottom: 24 }}>Aucune invitation</Text> : null}
           {invites.map((b) => (
             <View key={b.id} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-              <Text style={[white, { flex: 1 }]}>⚔️ @{names[b.challenger_id] || '...'} te défie</Text>
+              <Text style={[white, { flex: 1 }]}>⚔️ @{names[b.challenger_id] || '...'} te défie{b.kind === 'live' ? ' en direct 🎥' : ''}</Text>
               <TouchableOpacity onPress={() => openBattle(b.id)} style={button('#16A34A')}>
                 <Text style={[white, { fontWeight: '700' }]}>Accepter</Text>
               </TouchableOpacity>
@@ -5331,7 +5502,7 @@ function AppContent() {
 
       <PushSetup myId={myId} ensureToken={ensureToken} />
       <FriendsLayer myId={myId} ensureToken={ensureToken} openChat={openChat} />
-      <BattleLayer myId={myId} ensureToken={ensureToken} />
+      <BattleLayer myId={myId} ensureToken={ensureToken} getToken={getLiveToken} />
 
       <SettingsLayer
         open={settingsOpen}
