@@ -754,6 +754,7 @@ function HeartRain() {
 }
 
 function LiveStage({ serverUrl, token, publish, topOffset }) {
+  const [facing, setFacing] = useState('user');
   useEffect(() => {
     (async () => {
       try {
@@ -780,10 +781,10 @@ function LiveStage({ serverUrl, token, publish, topOffset }) {
       video={publish}
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
-      <StageView mirror={publish} />
+      <StageView mirror={publish && facing === 'user'} />
       <ViewerCount top={topOffset || 60} />
       {publish ? <GlassesButton /> : null}
-      {publish ? <FlipButton style={{ position: 'absolute', right: 12, top: topOffset || 100 }} /> : null}
+      {publish ? <FlipButton onFlip={setFacing} style={{ position: 'absolute', right: 12, top: topOffset || 100 }} /> : null}
     </LiveKitRoom>
   );
 }
@@ -828,22 +829,44 @@ function RoomView({ kind }) {
 }
 
 // switches between the front and the back camera
-function FlipButton({ style }) {
+function FlipButton({ style, always, onFlip }) {
   const tracks = useTracks([Track.Source.Camera]);
   const mine = tracks.find((tr) => isTrackReference(tr) && tr.participant.isLocal);
-  if (!mine) return null;
-  const flip = () => {
+  const facing = useRef('user');
+  const busy = useRef(false);
+  if (!mine && !always) return null;
+  const flip = async () => {
+    if (busy.current || !mine) return;
+    busy.current = true;
+    const next = facing.current === 'user' ? 'environment' : 'user';
     try {
-      const t = mine.publication && mine.publication.track && mine.publication.track.mediaStreamTrack;
-      if (t && t._switchCamera) t._switchCamera();
+      const lt = mine.publication && mine.publication.track;
+      if (lt && lt.restartTrack) {
+        await lt.restartTrack({ facingMode: next });
+      } else {
+        const t = lt && lt.mediaStreamTrack;
+        if (t && t._switchCamera) t._switchCamera();
+      }
+      facing.current = next;
+      if (onFlip) onFlip(next);
     } catch (e) {
-      // camera busy
+      try {
+        const t = mine.publication.track.mediaStreamTrack;
+        if (t && t._switchCamera) {
+          t._switchCamera();
+          facing.current = next;
+          if (onFlip) onFlip(next);
+        }
+      } catch (e2) {
+        // camera busy
+      }
     }
+    busy.current = false;
   };
   return (
     <TouchableOpacity onPress={flip}
       style={[{ width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.5)',
-        alignItems: 'center', justifyContent: 'center' }, style]}>
+        alignItems: 'center', justifyContent: 'center', opacity: mine ? 1 : 0.5 }, style]}>
       <Ionicons name="camera-reverse-outline" size={24} color="#FFFFFF" />
     </TouchableOpacity>
   );
@@ -1724,7 +1747,7 @@ function DuelTiles({ aId, bId, aName, bName, lead, onTap, canFlip }) {
       {tile(aId, aName, 'a', '#EC4899')}
       <View style={{ width: 2, backgroundColor: '#000000' }} />
       {tile(bId, bName, 'b', '#3B82F6')}
-      {canFlip ? <FlipButton style={{ position: 'absolute', top: 8, right: 8 }} /> : null}
+      {canFlip ? <FlipButton always style={{ position: 'absolute', top: 8, right: 8 }} /> : null}
     </View>
   );
 }
@@ -3105,6 +3128,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
                     borderRadius: 16, paddingHorizontal: 10, paddingVertical: 4 }}>
                   <Text style={{ color: '#FFFFFF', fontSize: 16 }}>{bigVideo ? '◫' : '⛶'}</Text>
                 </TouchableOpacity>
+                {canSpeak ? <FlipButton always style={{ position: 'absolute', top: 8, left: 8 }} /> : null}
                 <SpeakingProbe onChange={setSpeaking} />
               </View>
             )
