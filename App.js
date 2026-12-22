@@ -3239,6 +3239,179 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
   );
 }
 
+// ---------- saved videos and my videos ----------
+const savedStore = { ids: {}, user: undefined, listeners: new Set() };
+const savedNotify = () => savedStore.listeners.forEach((f) => f((n) => n + 1));
+const numericVideoId = (v) => Number(String(v.id).replace(/^r/, ''));
+const isRemoteVideo = (v) => /^r[0-9]+$/.test(String(v.id));
+
+async function loadSaved(ensureToken) {
+  try {
+    if (!(await ensureToken())) return;
+    const rows = await (await api('saved_videos?select=video_id&limit=500')).json();
+    const map = {};
+    (Array.isArray(rows) ? rows : []).forEach((r) => (map[r.video_id] = true));
+    savedStore.ids = map;
+    savedNotify();
+  } catch (e) {
+    // offline
+  }
+}
+
+async function toggleSaved(video, myId, ensureToken) {
+  const id = numericVideoId(video);
+  if (!myId || !id) return;
+  const was = !!savedStore.ids[id];
+  savedStore.ids = { ...savedStore.ids, [id]: !was };
+  savedNotify();
+  try {
+    if (!(await ensureToken())) throw new Error('offline');
+    if (was) {
+      await api('saved_videos?video_id=eq.' + id + '&user_id=eq.' + myId, { method: 'DELETE' });
+    } else {
+      await api('saved_videos', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ user_id: myId, video_id: id }),
+      });
+    }
+  } catch (e) {
+    savedStore.ids = { ...savedStore.ids, [id]: was };
+    savedNotify();
+  }
+}
+
+function SaveButton({ video, myId, ensureToken, styles: st }) {
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    savedStore.listeners.add(refresh);
+    if (myId && savedStore.user !== myId) {
+      savedStore.user = myId;
+      loadSaved(ensureToken);
+    }
+    return () => savedStore.listeners.delete(refresh);
+  }, [myId]);
+  if (!isRemoteVideo(video)) return null;
+  const saved = !!savedStore.ids[numericVideoId(video)];
+  return (
+    <TouchableOpacity
+      style={st.action}
+      onPress={() => (myId ? toggleSaved(video, myId, ensureToken) : Alert.alert('Enregistrer', 'Connecte-toi d’abord'))}
+    >
+      <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={28} color={saved ? '#FACC15' : '#FFFFFF'} style={st.iconShadow} />
+      <Text style={st.actionText}>{saved ? 'Enregistré' : 'Enregistrer'}</Text>
+    </TouchableOpacity>
+  );
+}
+
+// profile: my published videos and the videos I saved, with a full screen player
+function ProfileVideos({ myId, ensureToken, refreshKey, onDelete }) {
+  const [tab, setTab] = useState('mine');
+  const [mine, setMine] = useState(null);
+  const [saved, setSaved] = useState(null);
+  const [playing, setPlaying] = useState(null);
+  const [, refresh] = useState(0);
+  const cols = 'id,description,video_url,user_id,username,created_at';
+
+  const load = async () => {
+    try {
+      if (!(await ensureToken())) return;
+      const own = await (await api('videos?select=' + cols + '&user_id=eq.' + myId + '&order=created_at.desc&limit=60')).json();
+      setMine(Array.isArray(own) ? own : []);
+      const ids = await (await api('saved_videos?select=video_id&order=created_at.desc&limit=100')).json();
+      const list = (Array.isArray(ids) ? ids : []).map((r) => r.video_id);
+      if (list.length === 0) {
+        setSaved([]);
+      } else {
+        const vids = await (await api('videos?select=' + cols + '&id=in.(' + list.join(',') + ')')).json();
+        const order = {};
+        list.forEach((id, i) => (order[id] = i));
+        setSaved((Array.isArray(vids) ? vids : []).sort((x, y) => order[x.id] - order[y.id]));
+      }
+    } catch (e) {
+      setMine((old) => old || []);
+      setSaved((old) => old || []);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [myId, refreshKey]);
+  useEffect(() => {
+    savedStore.listeners.add(refresh);
+    return () => savedStore.listeners.delete(refresh);
+  }, []);
+
+  const list = tab === 'mine' ? mine : (saved || []).filter((v) => savedStore.ids[v.id] !== false);
+  const tabBtn = (key, label) => (
+    <TouchableOpacity onPress={() => setTab(key)}
+      style={{ flex: 1, paddingVertical: 10, borderBottomWidth: 2, borderBottomColor: tab === key ? '#A855F7' : '#333333', alignItems: 'center' }}>
+      <Text style={{ color: tab === key ? '#FFFFFF' : '#888888', fontWeight: '800' }}>{label}</Text>
+    </TouchableOpacity>
+  );
+
+  return (
+    <View style={{ alignSelf: 'stretch', marginTop: 24 }}>
+      <View style={{ flexDirection: 'row' }}>
+        {tabBtn('mine', '🎬 Mes vidéos' + (mine ? ' · ' + mine.length : ''))}
+        {tabBtn('saved', '🔖 Enregistrées' + (saved ? ' · ' + saved.length : ''))}
+      </View>
+      {list === null ? (
+        <ActivityIndicator color="#A855F7" style={{ marginTop: 20 }} />
+      ) : list.length === 0 ? (
+        <Text style={{ color: '#999999', marginTop: 16, textAlign: 'center' }}>
+          {tab === 'mine' ? 'Tes vidéos publiées apparaîtront ici.' : 'Appuie sur « Enregistrer » sous une vidéo pour la retrouver ici.'}
+        </Text>
+      ) : (
+        list.map((v) => (
+          <View key={v.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10,
+            borderBottomWidth: 1, borderBottomColor: '#1F1F1F' }}>
+            <TouchableOpacity onPress={() => setPlaying(v)} style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+              <View style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: '#2A1450', alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="play" size={22} color="#FFFFFF" />
+              </View>
+              <View style={{ flex: 1, marginLeft: 12 }}>
+                <Text style={{ color: '#FFFFFF', fontWeight: '700' }} numberOfLines={1}>{v.description || 'Vidéo ' + v.id}</Text>
+                <Text style={{ color: '#888888', marginTop: 2 }}>
+                  {tab === 'saved' ? '@' + (v.username || '') + ' · ' : ''}{noteAgo(v.created_at)}
+                </Text>
+              </View>
+            </TouchableOpacity>
+            {tab === 'mine' ? (
+              <TouchableOpacity onPress={() => onDelete({ ...v, id: 'r' + v.id })}
+                style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
+                <Text style={{ fontSize: 20 }}>🗑</Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity onPress={() => toggleSaved({ id: 'r' + v.id }, myId, ensureToken)}
+                style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
+                <Ionicons name="bookmark" size={22} color="#FACC15" />
+              </TouchableOpacity>
+            )}
+          </View>
+        ))
+      )}
+
+      <Modal visible={!!playing} animationType="fade" statusBarTranslucent onRequestClose={() => setPlaying(null)}>
+        <View style={{ flex: 1, backgroundColor: '#000000' }}>
+          {playing ? <VideoPlayer url={playing.video_url} active muted={false} /> : null}
+          <TouchableOpacity onPress={() => setPlaying(null)}
+            style={{ position: 'absolute', top: 44, right: 16, width: 44, height: 44, borderRadius: 22,
+              backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: '#FFFFFF', fontSize: 22 }}>✕</Text>
+          </TouchableOpacity>
+          {playing ? (
+            <Text style={{ position: 'absolute', left: 16, right: 16, bottom: 40, color: '#FFFFFF', fontWeight: '700',
+              textShadowColor: '#000000', textShadowRadius: 6 }}>
+              {playing.username ? '@' + playing.username + '  ' : ''}{playing.description || ''}
+            </Text>
+          ) : null}
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState('Home');
   const [activeFeed, setActiveFeed] = useState('forYou');
@@ -4544,6 +4717,8 @@ function AppContent() {
             <Text style={styles.actionText}>{t('share')}</Text>
           </TouchableOpacity>
 
+          <SaveButton video={video} myId={myId} ensureToken={ensureToken} styles={styles} />
+
           {showFollow && (
             <TouchableOpacity style={styles.action} onPress={() => setMenuVideo(video)}>
               <Ionicons name="ellipsis-horizontal" size={26} color="#FFFFFF" style={styles.iconShadow} />
@@ -5264,23 +5439,8 @@ function AppContent() {
                 </TouchableOpacity>
               </View>
 
-              <Text style={{ color: 'white', marginTop: 30 }}>{t('myVideos')}</Text>
-              {remote.filter((v) => v.user_id === myId).length === 0 ? (
-                <Text style={{ color: '#999999', marginTop: 10 }}>{t('videosWillAppear')}</Text>
-              ) : (
-                remote
-                  .filter((v) => v.user_id === myId)
-                  .map((v) => (
-                    <View key={v.id} style={[styles.creatorRow, { alignSelf: 'stretch' }]}>
-                      <Text style={styles.creatorName} numberOfLines={1}>
-                        🎬 {v.description || v.id}
-                      </Text>
-                      <TouchableOpacity style={styles.followPill} onPress={() => confirmDelete(v, false)}>
-                        <Text style={styles.followPillText}>🗑</Text>
-                      </TouchableOpacity>
-                    </View>
-                  ))
-              )}
+              <ProfileVideos myId={myId} ensureToken={ensureToken} refreshKey={remote.length}
+                onDelete={(v) => confirmDelete(v, false)} />
 
               <TouchableOpacity
                 style={[styles.logoutBtn, { marginTop: 30 }]}
