@@ -3121,7 +3121,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
   };
 
   const shown = feed.filter((m) => !blocked[m.user_id]).slice(-6);
-  const pill = (color) => ({ backgroundColor: color, borderRadius: 24, paddingVertical: 10, paddingHorizontal: 14, marginRight: 8 });
+  const pill = (color) => ({ backgroundColor: color, borderRadius: 29, minHeight: 58, minWidth: 58, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, marginRight: 8 });
 
   return (
     <LinearGradient colors={[colors[0], colors[0], colors[1]]} style={{ flex: 1 }}>
@@ -3245,7 +3245,9 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
 
         <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingBottom: bottom + 10 }}>
           <TextInput
-            style={{ flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.35)' }}
+            style={{ flex: 1, minHeight: 58, maxHeight: 110, borderRadius: 29, paddingHorizontal: 22, paddingVertical: 12,
+              fontSize: 18, color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.45)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' }}
+            multiline
             placeholder="Dis quelque chose…"
             placeholderTextColor="#CCCCCC"
             value={text}
@@ -3253,7 +3255,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
             maxLength={200}
           />
           <TouchableOpacity onPress={send} style={[pill('#A855F7'), { marginLeft: 8, marginRight: 0 }]}>
-            <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>➤</Text>
+            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 22 }}>➤</Text>
           </TouchableOpacity>
           {!canSpeak ? (
             <TouchableOpacity onPress={raise} style={[pill(me && me.hand ? '#EAB308' : '#333333'), { marginLeft: 8, marginRight: 0 }]}>
@@ -3262,11 +3264,11 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
           ) : (
             <>
               <TouchableOpacity onPress={() => setMic(!mic)} style={[pill(mic ? '#16A34A' : '#7F1D1D'), { marginLeft: 8, marginRight: 0 }]}>
-                <Text style={{ fontSize: 20 }}>{mic ? '🎙️' : '🔇'}</Text>
+                <Text style={{ fontSize: 24 }}>{mic ? '🎙️' : '🔇'}</Text>
               </TouchableOpacity>
               {!voice ? (
                 <TouchableOpacity onPress={() => setCam(!cam)} style={[pill(cam ? '#16A34A' : '#7F1D1D'), { marginLeft: 8, marginRight: 0 }]}>
-                  <Text style={{ fontSize: 20 }}>{cam ? '🎥' : '🚫'}</Text>
+                  <Text style={{ fontSize: 24 }}>{cam ? '🎥' : '🚫'}</Text>
                 </TouchableOpacity>
               ) : null}
             </>
