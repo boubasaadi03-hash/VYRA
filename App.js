@@ -2866,42 +2866,54 @@ function SpeakingProbe({ onChange }) {
 // camera tiles for the host and the guests invited on stage
 function StageGrid({ stage, height, speaking, myId, onManage }) {
   const cams = useTracks([Track.Source.Camera]).filter((tr) => isTrackReference(tr));
-  const n = Math.max(stage.length, 1);
-  const cols = n === 1 ? 1 : n <= 4 ? 2 : 3;
-  const rows = Math.ceil(n / cols);
   const color = (name) => AVATAR_COLORS[(String(name || '?').charCodeAt(0) || 0) % AVATAR_COLORS.length];
+  const host = stage.find((p) => p.role === 'host') || stage[0];
+  const guests = stage.filter((p) => p !== host);
+  const hostH = guests.length === 0 ? height : Math.round(height * 0.58);
+  const gCols = Math.min(Math.max(guests.length, 1), 3);
+  const gRows = Math.max(Math.ceil(guests.length / 3), 1);
+  const gH = (height - hostH) / gRows;
+
+  const tile = (p, w, h, big) => {
+    const tr = cams.find((t) => t.participant.identity === p.id);
+    const talking = speaking.includes(p.id);
+    return (
+      <TouchableOpacity
+        key={p.id}
+        activeOpacity={0.9}
+        onPress={() => onManage(p)}
+        style={{ width: w, height: h, overflow: 'hidden', backgroundColor: '#15151C',
+          borderWidth: talking ? 3 : 0.5, borderColor: talking ? '#22C55E' : '#000000' }}
+      >
+        {tr ? (
+          <VideoTrack trackRef={tr} style={StyleSheet.absoluteFill} objectFit="cover" mirror={p.id === myId} />
+        ) : (
+          <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
+            <View style={{ width: big ? 90 : 56, height: big ? 90 : 56, borderRadius: big ? 45 : 28,
+              backgroundColor: color(p.name), alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: big ? 36 : 24 }}>
+                {String(p.name || '?').charAt(0).toUpperCase()}
+              </Text>
+            </View>
+          </View>
+        )}
+        <Text style={{ position: 'absolute', left: 8, bottom: 8, color: '#FFFFFF', fontWeight: '700',
+          fontSize: big ? 15 : 12, backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
+          {p.role === 'host' ? '👑 ' : ''}{p.name}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
+
+  if (!host) return <View style={{ height, backgroundColor: '#000000' }} />;
   return (
-    <View style={{ height, flexDirection: 'row', flexWrap: 'wrap', backgroundColor: '#000000' }}>
-      {stage.map((p) => {
-        const tr = cams.find((t) => t.participant.identity === p.id);
-        const talking = speaking.includes(p.id);
-        return (
-          <TouchableOpacity
-            key={p.id}
-            activeOpacity={0.9}
-            onPress={() => onManage(p)}
-            style={{ width: 100 / cols + '%', height: height / rows, overflow: 'hidden', backgroundColor: '#15151C',
-              borderWidth: talking ? 3 : 0.5, borderColor: talking ? '#22C55E' : '#000000' }}
-          >
-            {tr ? (
-              <VideoTrack trackRef={tr} style={StyleSheet.absoluteFill} objectFit="cover" mirror={p.id === myId} />
-            ) : (
-              <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
-                <View style={{ width: 74, height: 74, borderRadius: 37, backgroundColor: color(p.name),
-                  alignItems: 'center', justifyContent: 'center' }}>
-                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 30 }}>
-                    {String(p.name || '?').charAt(0).toUpperCase()}
-                  </Text>
-                </View>
-              </View>
-            )}
-            <Text style={{ position: 'absolute', left: 8, bottom: 8, color: '#FFFFFF', fontWeight: '700',
-              backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
-              {p.role === 'host' ? '👑 ' : ''}{p.name}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
+    <View style={{ height, backgroundColor: '#000000' }}>
+      {tile(host, '100%', hostH, true)}
+      {guests.length > 0 ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+          {guests.map((p) => tile(p, 100 / gCols + '%', gH, false))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -2911,7 +2923,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
   const [tokenRole, setTokenRole] = useState(room.owner_id === myId ? 'host' : 'listener');
   const [permOk, setPermOk] = useState(false);
   const [people, setPeople] = useState([]);
-  const [msgs, setMsgs] = useState([]);
+  const [feed, setFeed] = useState([]);
   const [text, setText] = useState('');
   const [mic, setMic] = useState(true);
   const [cam, setCam] = useState(true);
@@ -2987,32 +2999,55 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
     let stop = false;
     const tick = async () => {
       try {
-        const res = await api('room_messages?select=*&room_id=eq.' + room.id + '&order=created_at.desc&limit=60');
+        if (!(await ensureToken())) return;
+        const res = await api('room_messages?select=*&room_id=eq.' + room.id + '&order=created_at.desc&limit=30',
+          { headers: { 'Cache-Control': 'no-cache' } });
         const rows = await res.json();
         if (stop || !Array.isArray(rows)) return;
         rows.reverse();
-        setMsgs(rows);
-        let top2 = seen.current === null ? 0 : seen.current;
+        const first = seen.current === null;
+        const fresh = first ? [] : rows.filter((m) => m.id > seen.current);
+        let top2 = first ? 0 : seen.current;
         rows.forEach((m) => {
           if (m.id > top2) top2 = m.id;
-          if (seen.current !== null && m.id > seen.current && m.user_id !== myId && REACTION_RE.test(m.content)) {
+        });
+        seen.current = top2;
+        if (fresh.length === 0) return;
+        const now = Date.now();
+        const talk = [];
+        fresh.forEach((m) => {
+          if (REACTION_RE.test(m.content)) {
+            if (m.user_id === myId) return;
             const emoji = SALON_REACTIONS.find((e) => m.content.startsWith(e));
             const n = Math.min(parseInt(m.content.slice(emoji.length) || '1', 10) || 1, 6);
             for (let i = 0; i < n; i++) setTimeout(() => heartControl.fire && heartControl.fire(emoji), i * 180);
+          } else {
+            talk.push({ id: m.id, user_id: m.user_id, username: m.username, content: m.content, at: now });
           }
         });
-        seen.current = top2;
+        if (talk.length > 0) setFeed((old) => [...old, ...talk].slice(-8));
       } catch (e) {
         // offline
       }
     };
     tick();
-    const timer = setInterval(tick, 2500);
+    const timer = setInterval(tick, 2000);
     return () => {
       stop = true;
       clearInterval(timer);
     };
   }, [room.id]);
+
+  // comments fade away after a few seconds so they never cover the stage
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setFeed((old) => {
+        const left = old.filter((m) => Date.now() - m.at < 8000);
+        return left.length === old.length ? old : left;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const post = (content) =>
     api('room_messages', {
@@ -3085,7 +3120,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
     );
   };
 
-  const shown = msgs.filter((m) => !blocked[m.user_id] && !REACTION_RE.test(m.content)).slice(-6);
+  const shown = feed.filter((m) => !blocked[m.user_id]).slice(-6);
   const pill = (color) => ({ backgroundColor: color, borderRadius: 24, paddingVertical: 10, paddingHorizontal: 14, marginRight: 8 });
 
   return (
@@ -3182,10 +3217,13 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
           </View>
         ) : null}
 
-        <View pointerEvents="none" style={{ flex: 1, justifyContent: 'flex-end', paddingHorizontal: 14, paddingBottom: 6 }}>
+        <View style={{ flex: 1 }} />
+        <View pointerEvents="none" style={{ position: 'absolute', left: 12, right: 64, bottom: bottom + 118, maxHeight: 260,
+          overflow: 'hidden', justifyContent: 'flex-end' }}>
           {shown.map((m) => (
-            <Text key={m.id} style={{ color: '#FFFFFF', marginTop: 3, backgroundColor: 'rgba(0,0,0,0.28)',
-              alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12 }}>
+            <Text key={m.id} style={{ color: '#FFFFFF', marginTop: 4, fontSize: 17, lineHeight: 23,
+              backgroundColor: 'rgba(0,0,0,0.42)', alignSelf: 'flex-start', paddingHorizontal: 12,
+              paddingVertical: 5, borderRadius: 14, overflow: 'hidden' }}>
               <Text style={{ fontWeight: '800', color: '#E9D5FF' }}>@{m.username} </Text>
               {m.content}
             </Text>
