@@ -2918,7 +2918,7 @@ function StageGrid({ stage, height, speaking, myId, onManage }) {
   );
 }
 
-function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, onLeave, blocked, top, bottom }) {
+function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, onLeave, onClose, canClose, blocked, top, bottom }) {
   const [token, setToken] = useState(initialToken);
   const [tokenRole, setTokenRole] = useState(room.owner_id === myId ? 'host' : 'listener');
   const [permOk, setPermOk] = useState(false);
@@ -2970,6 +2970,12 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
     const tick = async () => {
       try {
         const rows = await dbRpc(ensureToken, 'room_people', { p_room: room.id });
+        if (!stop && rows === null) {
+          stop = true;
+          Alert.alert('Salon', 'Ce salon a été supprimé.');
+          onLeave();
+          return;
+        }
         if (!stop && Array.isArray(rows)) setPeople(rows);
       } catch (e) {
         // offline
@@ -3122,6 +3128,11 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
           </TouchableOpacity>
           <View style={{ flex: 1 }} />
           <Text style={{ color: '#FFFFFF', marginRight: 14 }}>👥 {people.length}</Text>
+          {canClose ? (
+            <TouchableOpacity onPress={onClose} style={{ marginRight: 14 }}>
+              <Text style={{ fontSize: 22 }}>🗑</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             onPress={() => Share.share({ message: 'Rejoins le salon « ' + room.name + ' » sur VYRA ! 🎙️\n' + LEGAL_URL })}
           >
@@ -3957,6 +3968,26 @@ function AppContent() {
   const leaveRoom = () => {
     setRoomOpen(null);
     setRoomMsgs([]);
+  };
+
+  // the owner or an admin can delete a salon
+  const deleteRoom = (room) => {
+    Alert.alert('Supprimer le salon', '« ' + room.name + ' » sera supprimé pour tout le monde.', [
+      { text: 'Annuler', style: 'cancel' },
+      {
+        text: 'Supprimer',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await dbRpc(ensureToken, isAdmin && room.owner_id !== myId ? 'admin_delete_room' : 'delete_my_room', { p_room: room.id });
+            setRooms((p) => p.filter((x) => x.id !== room.id));
+            if (roomOpen && roomOpen.room.id === room.id) leaveRoom();
+          } catch (e) {
+            Alert.alert('Salon', e.message);
+          }
+        },
+      },
+    ]);
   };
 
   const loadRoomMsgs = async () => {
@@ -5035,6 +5066,11 @@ function AppContent() {
                         <Text style={[styles.creatorName, { flex: 1 }]} numberOfLines={1}>
                           {r.name}
                         </Text>
+                        {isAdmin || r.owner_id === myId ? (
+                          <TouchableOpacity onPress={() => deleteRoom(r)} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
+                            <Text style={{ fontSize: 20 }}>🗑</Text>
+                          </TouchableOpacity>
+                        ) : null}
                         <Text style={styles.chevText}>›</Text>
                       </TouchableOpacity>
                     ))
@@ -5560,6 +5596,8 @@ function AppContent() {
             ensureToken={ensureToken}
             getToken={getLiveToken}
             onLeave={leaveRoom}
+            onClose={() => deleteRoom(roomOpen.room)}
+            canClose={isAdmin || roomOpen.room.owner_id === myId}
             blocked={blocked}
             top={insets.top}
             bottom={insets.bottom}
