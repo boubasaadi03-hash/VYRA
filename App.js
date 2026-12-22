@@ -932,6 +932,22 @@ function CallView({ focus, onFocus }) {
   );
 }
 
+// applies the micro and camera buttons straight to my local participant
+function MediaSync({ mic, cam, video, token }) {
+  const useLocal = LiveKitAll.useLocalParticipant;
+  const lp = useLocal ? useLocal().localParticipant : null;
+  useEffect(() => {
+    if (!lp) return;
+    try {
+      Promise.resolve(lp.setMicrophoneEnabled(!!mic)).catch(() => {});
+      if (video) Promise.resolve(lp.setCameraEnabled(!!cam)).catch(() => {});
+    } catch (e) {
+      // not connected yet
+    }
+  }, [lp, mic, cam, video, token]);
+  return null;
+}
+
 function RoomStage({ serverUrl, token, kind, mic, cam, callMode, callFocus, onFocus, custom, flip }) {
   useEffect(() => {
     (async () => {
@@ -959,6 +975,7 @@ function RoomStage({ serverUrl, token, kind, mic, cam, callMode, callFocus, onFo
       video={kind === 'video' ? cam : false}
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
     >
+      <MediaSync mic={mic} cam={cam} video={kind === 'video'} token={token} />
       {custom ? custom : callMode ? <CallView focus={callFocus} onFocus={onFocus} /> : <RoomView kind={kind} />}
       {flip ? <FlipButton style={{ position: 'absolute', top: 8, left: 8 }} /> : null}
     </LiveKitRoom>
