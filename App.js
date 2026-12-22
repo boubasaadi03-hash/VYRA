@@ -3006,7 +3006,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
         if (stop || !Array.isArray(rows)) return;
         rows.reverse();
         const first = seen.current === null;
-        const fresh = first ? [] : rows.filter((m) => m.id > seen.current);
+        const fresh = first ? rows.slice(-6) : rows.filter((m) => m.id > seen.current);
         let top2 = first ? 0 : seen.current;
         rows.forEach((m) => {
           if (m.id > top2) top2 = m.id;
@@ -3018,6 +3018,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
         fresh.forEach((m) => {
           if (REACTION_RE.test(m.content)) {
             if (m.user_id === myId) return;
+            if (first) return;
             const emoji = SALON_REACTIONS.find((e) => m.content.startsWith(e));
             const n = Math.min(parseInt(m.content.slice(emoji.length) || '1', 10) || 1, 6);
             for (let i = 0; i < n; i++) setTimeout(() => heartControl.fire && heartControl.fire(emoji), i * 180);
@@ -3025,7 +3026,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
             talk.push({ id: m.id, user_id: m.user_id, username: m.username, content: m.content, at: now });
           }
         });
-        if (talk.length > 0) setFeed((old) => [...old, ...talk].slice(-8));
+        if (talk.length > 0) setFeed((old) => [...old, ...talk].slice(-30));
       } catch (e) {
         // offline
       }
@@ -3037,17 +3038,6 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
       clearInterval(timer);
     };
   }, [room.id]);
-
-  // comments fade away after a few seconds so they never cover the stage
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setFeed((old) => {
-        const left = old.filter((m) => Date.now() - m.at < 8000);
-        return left.length === old.length ? old : left;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   const post = (content) =>
     api('room_messages', {
@@ -3120,8 +3110,8 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
     );
   };
 
-  const shown = feed.filter((m) => !blocked[m.user_id]).slice(-6);
-  const pill = (color) => ({ backgroundColor: color, borderRadius: 29, minHeight: 58, minWidth: 58, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, marginRight: 8 });
+  const shown = feed.filter((m) => !blocked[m.user_id]);
+  const pill = (color) => ({ backgroundColor: color, borderRadius: 24, paddingVertical: 10, paddingHorizontal: 14, marginRight: 8 });
 
   return (
     <LinearGradient colors={[colors[0], colors[0], colors[1]]} style={{ flex: 1 }}>
@@ -3218,12 +3208,12 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
         ) : null}
 
         <View style={{ flex: 1 }} />
-        <View pointerEvents="none" style={{ position: 'absolute', left: 12, right: 64, bottom: bottom + 118, maxHeight: 260,
+        <View pointerEvents="none" style={{ position: 'absolute', left: 8, right: 56, bottom: bottom + 118, maxHeight: 340,
           overflow: 'hidden', justifyContent: 'flex-end' }}>
           {shown.map((m) => (
-            <Text key={m.id} style={{ color: '#FFFFFF', marginTop: 4, fontSize: 17, lineHeight: 23,
-              backgroundColor: 'rgba(0,0,0,0.42)', alignSelf: 'flex-start', paddingHorizontal: 12,
-              paddingVertical: 5, borderRadius: 14, overflow: 'hidden' }}>
+            <Text key={m.id} style={{ color: '#FFFFFF', marginTop: 6, fontSize: 20, lineHeight: 27,
+              backgroundColor: 'rgba(0,0,0,0.55)', alignSelf: 'flex-start', paddingHorizontal: 16,
+              paddingVertical: 8, borderRadius: 18, overflow: 'hidden' }}>
               <Text style={{ fontWeight: '800', color: '#E9D5FF' }}>@{m.username} </Text>
               {m.content}
             </Text>
@@ -3245,9 +3235,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
 
         <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingBottom: bottom + 10 }}>
           <TextInput
-            style={{ flex: 1, minHeight: 58, maxHeight: 110, borderRadius: 29, paddingHorizontal: 22, paddingVertical: 12,
-              fontSize: 18, color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.45)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' }}
-            multiline
+            style={{ flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.35)' }}
             placeholder="Dis quelque chose…"
             placeholderTextColor="#CCCCCC"
             value={text}
@@ -3255,7 +3243,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
             maxLength={200}
           />
           <TouchableOpacity onPress={send} style={[pill('#A855F7'), { marginLeft: 8, marginRight: 0 }]}>
-            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 22 }}>➤</Text>
+            <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>➤</Text>
           </TouchableOpacity>
           {!canSpeak ? (
             <TouchableOpacity onPress={raise} style={[pill(me && me.hand ? '#EAB308' : '#333333'), { marginLeft: 8, marginRight: 0 }]}>
@@ -3264,11 +3252,11 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
           ) : (
             <>
               <TouchableOpacity onPress={() => setMic(!mic)} style={[pill(mic ? '#16A34A' : '#7F1D1D'), { marginLeft: 8, marginRight: 0 }]}>
-                <Text style={{ fontSize: 24 }}>{mic ? '🎙️' : '🔇'}</Text>
+                <Text style={{ fontSize: 20 }}>{mic ? '🎙️' : '🔇'}</Text>
               </TouchableOpacity>
               {!voice ? (
                 <TouchableOpacity onPress={() => setCam(!cam)} style={[pill(cam ? '#16A34A' : '#7F1D1D'), { marginLeft: 8, marginRight: 0 }]}>
-                  <Text style={{ fontSize: 24 }}>{cam ? '🎥' : '🚫'}</Text>
+                  <Text style={{ fontSize: 20 }}>{cam ? '🎥' : '🚫'}</Text>
                 </TouchableOpacity>
               ) : null}
             </>
