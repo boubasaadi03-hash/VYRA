@@ -3498,6 +3498,8 @@ function AppContent() {
   const [roomsKind, setRoomsKind] = useState('general');
   const [roomOpen, setRoomOpen] = useState(null);
   const [duelOpen, setDuelOpen] = useState(false);
+  const [liveNow, setLiveNow] = useState({ rooms: [], battles: [] });
+  const [specialsSnap, setSpecialsSnap] = useState([]);
   // the home feed stops while a live, a salon or a battle is on screen
   const overlayOpen = !!liveSession || roomOpen !== null || duelOpen;
   const [roomMsgs, setRoomMsgs] = useState([]);
@@ -4121,8 +4123,6 @@ function AppContent() {
   }, []);
 
   // lives, duels and salons that are on right now appear in the feed like videos
-  const [liveNow, setLiveNow] = useState({ rooms: [], battles: [] });
-  const [specialsSnap, setSpecialsSnap] = useState([]);
   useEffect(() => {
     if (activeTab !== 'Home' || overlayOpen || !myId) return;
     let stop = false;
