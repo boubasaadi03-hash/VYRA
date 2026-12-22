@@ -1752,8 +1752,11 @@ function DuelTiles({ aId, bId, aName, bName, lead, onTap, canFlip }) {
   );
 }
 
-function BattleLayer({ myId, ensureToken, getToken }) {
+function BattleLayer({ myId, ensureToken, getToken, onOpenChange }) {
   const [view, setView] = useState(null);
+  useEffect(() => {
+    if (onOpenChange) onOpenChange(view !== null);
+  }, [view]);
   const [invites, setInvites] = useState([]);
   const [running, setRunning] = useState([]);
   const [names, setNames] = useState({});
@@ -1978,6 +1981,7 @@ function BattleLayer({ myId, ensureToken, getToken }) {
     setCur(null);
     setDuelToken(null);
   };
+  battleControl.watch = (id) => openBattle(id);
   const dark = { flex: 1, backgroundColor: '#080808', paddingTop: 44 };
   const white = { color: '#FFFFFF' };
   const button = (color) => ({ backgroundColor: color, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 16 });
@@ -3493,6 +3497,9 @@ function AppContent() {
   const [rooms, setRooms] = useState([]);
   const [roomsKind, setRoomsKind] = useState('general');
   const [roomOpen, setRoomOpen] = useState(null);
+  const [duelOpen, setDuelOpen] = useState(false);
+  // the home feed stops while a live, a salon or a battle is on screen
+  const overlayOpen = !!liveSession || roomOpen !== null || duelOpen;
   const [roomMsgs, setRoomMsgs] = useState([]);
   const [roomText, setRoomText] = useState('');
   const [newRoomName, setNewRoomName] = useState('');
@@ -3591,6 +3598,18 @@ function AppContent() {
       : activeFeed === 'trending'
       ? [...videos].sort((a, b) => score(b) - score(a))
       : videos;
+
+  const feedItems = (() => {
+    if (activeFeed !== 'forYou') return feedVideos;
+    const out = [];
+    const queue = [...specialsSnap];
+    feedVideos.forEach((v, i) => {
+      out.push(v);
+      if ((i + 1) % 3 === 0 && queue.length) out.push(queue.shift());
+    });
+    out.push(...queue);
+    return out;
+  })();
 
   const loadVideos = useCallback(async () => {
     try {
@@ -4100,6 +4119,42 @@ function AppContent() {
       // offline
     }
   }, []);
+
+  // lives, duels and salons that are on right now appear in the feed like videos
+  const [liveNow, setLiveNow] = useState({ rooms: [], battles: [] });
+  const [specialsSnap, setSpecialsSnap] = useState([]);
+  useEffect(() => {
+    if (activeTab !== 'Home' || overlayOpen || !myId) return;
+    let stop = false;
+    const tick = async () => {
+      try {
+        loadLives();
+        const data = await dbRpc(ensureToken, 'live_now');
+        if (!stop && data) setLiveNow({ rooms: data.rooms || [], battles: data.battles || [] });
+      } catch (e) {
+        // offline
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 40000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [activeTab, overlayOpen, myId]);
+
+  const specialsNow = [
+    ...lives.filter((l) => l.host_id !== myId).map((l) => ({ id: 'live-' + l.id, special: 'live', live: l })),
+    ...liveNow.battles
+      .filter((b) => b.a_id !== myId && b.b_id !== myId)
+      .map((b) => ({ id: 'battle-' + b.id, special: 'battle', battle: b })),
+    ...liveNow.rooms.filter((r) => r.owner_id !== myId).map((r) => ({ id: 'salon-' + r.id, special: 'salon', room: r })),
+  ];
+  const specialsKey = specialsNow.map((x) => x.id).join(',');
+  useEffect(() => {
+    // the feed only changes while the person is at the top, so nothing jumps under the finger
+    if (currentIndex <= 1) setSpecialsSnap(specialsNow);
+  }, [specialsKey, currentIndex <= 1]);
 
   const getLiveToken = async (room, publish) => {
     const jwt = await ensureToken();
@@ -4682,7 +4737,60 @@ function AppContent() {
     </View>
   );
 
+  const renderSpecial = (card) => {
+    const cfg =
+      card.special === 'live'
+        ? {
+            colors: ['#3B0A1E', '#E11D48'],
+            tag: '🔴 EN DIRECT',
+            title: '@' + (card.live.host_name || ''),
+            sub: card.live.title || 'Rejoins le live !',
+            cta: 'Regarder',
+            go: () => joinLive(card.live),
+          }
+        : card.special === 'battle'
+        ? {
+            colors: ['#2A0A3F', '#3B82F6'],
+            tag: '⚔️ BATTLE EN DIRECT',
+            title: '@' + card.battle.a + '  VS  @' + card.battle.b,
+            sub: 'Soutiens ton favori avec des cœurs',
+            cta: 'Regarder le duel',
+            go: () => battleControl.watch && battleControl.watch(card.battle.id),
+          }
+        : {
+            colors: SALON_THEMES[card.room.theme] || SALON_THEMES.violet,
+            tag: card.room.kind === 'voice' ? '🎙️ SALON AUDIO' : '🎥 SALON VIDÉO',
+            title: card.room.name,
+            sub: '@' + card.room.owner + ' · ' + card.room.n + ' en ligne',
+            cta: 'Rejoindre',
+            go: () => enterRoom(card.room),
+          };
+    return (
+      <LinearGradient
+        key={card.id}
+        colors={[cfg.colors[0], cfg.colors[1]]}
+        style={[styles.video, { height: pageHeight, alignItems: 'center', justifyContent: 'center', padding: 28 }]}
+      >
+        <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 16, letterSpacing: 2,
+          backgroundColor: 'rgba(0,0,0,0.35)', paddingHorizontal: 16, paddingVertical: 6, borderRadius: 16, overflow: 'hidden' }}>
+          {cfg.tag}
+        </Text>
+        <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 30, textAlign: 'center', marginTop: 28 }} numberOfLines={3}>
+          {cfg.title}
+        </Text>
+        <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 17, textAlign: 'center', marginTop: 10 }} numberOfLines={2}>
+          {cfg.sub}
+        </Text>
+        <TouchableOpacity onPress={cfg.go}
+          style={{ marginTop: 36, backgroundColor: '#FFFFFF', borderRadius: 30, paddingVertical: 14, paddingHorizontal: 40 }}>
+          <Text style={{ color: '#111111', fontWeight: '900', fontSize: 18 }}>{cfg.cta}</Text>
+        </TouchableOpacity>
+      </LinearGradient>
+    );
+  };
+
   const renderVideo = (video, index) => {
+    if (video.special) return renderSpecial(video);
     const c = countOf(video.id);
     const isFollowed = !!following[video.user_id];
     const showFollow = !!video.user_id && video.user_id !== myId;
@@ -4694,7 +4802,7 @@ function AppContent() {
         {video.url && Math.abs(index - currentIndex) <= 1 && (
           <TapVideo
             url={video.url}
-            active={index === currentIndex && activeTab === 'Home'}
+            active={index === currentIndex && activeTab === 'Home' && !overlayOpen}
             onDoubleTap={() => likeOnce(video)}
           />
         )}
@@ -4900,7 +5008,7 @@ function AppContent() {
             decelerationRate="fast"
             showsVerticalScrollIndicator={false}
           >
-            {feedVideos.length === 0 ? (
+            {feedItems.length === 0 ? (
               <View
                 style={[
                   styles.video,
@@ -4913,7 +5021,7 @@ function AppContent() {
                 </View>
               </View>
             ) : (
-              feedVideos.map(renderVideo)
+              feedItems.map(renderVideo)
             )}
           </ScrollView>
           {renderHeader()}
@@ -5836,7 +5944,7 @@ function AppContent() {
 
       <PushSetup myId={myId} ensureToken={ensureToken} />
       <FriendsLayer myId={myId} ensureToken={ensureToken} openChat={openChat} />
-      <BattleLayer myId={myId} ensureToken={ensureToken} getToken={getLiveToken} />
+      <BattleLayer myId={myId} ensureToken={ensureToken} getToken={getLiveToken} onOpenChange={setDuelOpen} />
 
       <SettingsLayer
         open={settingsOpen}
