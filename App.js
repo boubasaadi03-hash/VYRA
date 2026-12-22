@@ -22,7 +22,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useVideoPlayer, VideoView, createVideoPlayer } from 'expo-video';
 import { Vibration } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import { Animated, Pressable, Switch, Linking, AppState } from 'react-native';
+import { Animated, Pressable, Switch, Linking, AppState, RefreshControl } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LiveKitAll from '@livekit/react-native';
 import {
@@ -936,15 +936,17 @@ function CallView({ focus, onFocus }) {
 function MediaSync({ mic, cam, video, token }) {
   const useLocal = LiveKitAll.useLocalParticipant;
   const lp = useLocal ? useLocal().localParticipant : null;
+  const useConn = LiveKitAll.useConnectionState;
+  const connState = useConn ? useConn() : 'connected';
   useEffect(() => {
-    if (!lp) return;
+    if (!lp || connState !== 'connected') return;
     try {
       Promise.resolve(lp.setMicrophoneEnabled(!!mic)).catch(() => {});
       if (video) Promise.resolve(lp.setCameraEnabled(!!cam)).catch(() => {});
     } catch (e) {
       // not connected yet
     }
-  }, [lp, mic, cam, video, token]);
+  }, [lp, mic, cam, video, token, connState]);
   return null;
 }
 
@@ -3026,10 +3028,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
     let stop = false;
     const tick = async () => {
       try {
-        if (!(await ensureToken())) return;
-        const res = await api('room_messages?select=*&room_id=eq.' + room.id + '&order=created_at.desc&limit=30',
-          { headers: { 'Cache-Control': 'no-cache' } });
-        const rows = await res.json();
+        const rows = await dbRpc(ensureToken, 'room_feed', { p_room: room.id, p_after: seen.current || 0, p_limit: 30 });
         if (stop || !Array.isArray(rows)) return;
         rows.reverse();
         const first = seen.current === null;
@@ -3066,12 +3065,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
     };
   }, [room.id]);
 
-  const post = (content) =>
-    api('room_messages', {
-      method: 'POST',
-      headers: { Prefer: 'return=minimal' },
-      body: JSON.stringify({ room_id: room.id, user_id: myId, username: myName, content }),
-    }).catch(() => {});
+  const post = (content) => dbRpc(ensureToken, 'room_post', { p_room: room.id, p_text: content }).catch(() => {});
 
   const send = async () => {
     const value = text.trim();
@@ -3137,7 +3131,7 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
     );
   };
 
-  const shown = feed.filter((m) => !blocked[m.user_id]);
+  const shown = feed.filter((m) => !blocked[m.user_id]).slice(-4);
   const pill = (color) => ({ backgroundColor: color, borderRadius: 24, paddingVertical: 10, paddingHorizontal: 14, marginRight: 8 });
 
   return (
@@ -3240,12 +3234,12 @@ function SalonScreen({ room, initialToken, myId, myName, ensureToken, getToken, 
         ) : null}
 
         <View style={{ flex: 1 }} />
-        <View pointerEvents="none" style={{ position: 'absolute', left: 8, right: 56, bottom: bottom + 118, maxHeight: 340,
+        <View pointerEvents="none" style={{ position: 'absolute', left: 8, right: 64, bottom: bottom + 118, maxHeight: 104,
           overflow: 'hidden', justifyContent: 'flex-end' }}>
           {shown.map((m) => (
-            <Text key={m.id} style={{ color: '#FFFFFF', marginTop: 6, fontSize: 20, lineHeight: 27,
-              backgroundColor: 'rgba(0,0,0,0.55)', alignSelf: 'flex-start', paddingHorizontal: 16,
-              paddingVertical: 8, borderRadius: 18, overflow: 'hidden' }}>
+            <Text key={m.id} style={{ color: '#FFFFFF', marginTop: 3, fontSize: 13, lineHeight: 18,
+              backgroundColor: 'rgba(0,0,0,0.5)', alignSelf: 'flex-start', paddingHorizontal: 10,
+              paddingVertical: 3, borderRadius: 12, overflow: 'hidden' }}>
               <Text style={{ fontWeight: '800', color: '#E9D5FF' }}>@{m.username} </Text>
               {m.content}
             </Text>
@@ -3516,6 +3510,8 @@ function AppContent() {
   const [roomOpen, setRoomOpen] = useState(null);
   const [duelOpen, setDuelOpen] = useState(false);
   const [liveNow, setLiveNow] = useState({ rooms: [], battles: [] });
+  const [refreshing, setRefreshing] = useState(false);
+  const feedScroll = useRef(null);
   const [specialsSnap, setSpecialsSnap] = useState([]);
   // the home feed stops while a live, a salon or a battle is on screen
   const overlayOpen = !!liveSession || roomOpen !== null || duelOpen;
@@ -3624,7 +3620,7 @@ function AppContent() {
     const queue = [...specialsSnap];
     feedVideos.forEach((v, i) => {
       out.push(v);
-      if ((i + 1) % 3 === 0 && queue.length) out.push(queue.shift());
+      if ((i === 0 || (i + 1) % 4 === 0) && queue.length) out.push(queue.shift());
     });
     out.push(...queue);
     return out;
@@ -4159,6 +4155,25 @@ function AppContent() {
       clearInterval(timer);
     };
   }, [activeTab, overlayOpen, myId]);
+
+  const refreshFeed = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        loadVideos(),
+        loadStats(),
+        loadLives(),
+        dbRpc(ensureToken, 'live_now')
+          .then((data) => data && setLiveNow({ rooms: data.rooms || [], battles: data.battles || [] }))
+          .catch(() => {}),
+      ]);
+    } catch (e) {
+      // offline
+    }
+    setCurrentIndex(0);
+    if (feedScroll.current) feedScroll.current.scrollTo({ y: 0, animated: true });
+    setRefreshing(false);
+  };
 
   const specialsNow = [
     ...lives.filter((l) => l.host_id !== myId).map((l) => ({ id: 'live-' + l.id, special: 'live', live: l })),
@@ -4707,6 +4722,9 @@ function AppContent() {
           <TouchableOpacity onPress={() => setActiveTab('Follow')}>
             <Ionicons name="search-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
+          <TouchableOpacity onPress={refreshFeed}>
+            <Ionicons name="refresh-outline" size={26} color="#FFFFFF" />
+          </TouchableOpacity>
           <TouchableOpacity onPress={() => friendsControl.open && friendsControl.open()}>
             <Ionicons name="people-outline" size={26} color="#FFFFFF" />
           </TouchableOpacity>
@@ -5014,7 +5032,9 @@ function AppContent() {
         <View style={{ flex: 1 }}>
           <ScrollView
             key={activeFeed}
+            ref={feedScroll}
             style={{ flex: 1 }}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refreshFeed} tintColor="#A855F7" colors={['#A855F7']} />}
             onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}
             onMomentumScrollEnd={(e) =>
               setCurrentIndex(
